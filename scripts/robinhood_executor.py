@@ -4,7 +4,8 @@ Run with no arguments to start the MCP server (for an MCP client such as Claude 
 Run from a terminal against a commands file:
 
     python3 scripts/robinhood_executor.py --dry-run          # read-only: logs in, quotes, places NO orders
-    python3 scripts/robinhood_executor.py --paper            # paper trading: watches all day, simulates fills, NO orders
+    python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading (ADX/VWAP/EMA/volume), NO orders
+    python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
     python3 scripts/robinhood_executor.py --dry-run --commands signals/latest_commands.json --tickers SPY QQQ --qty 1
 
@@ -28,6 +29,8 @@ from zoneinfo import ZoneInfo
 import pyotp
 import robin_stocks.robinhood as rh
 from mcp.server.fastmcp import FastMCP  # requires mcp<2
+
+import ta_signals as ta
 
 EST = ZoneInfo("America/New_York")
 mcp = FastMCP("robinhood-0dte-take-action")
@@ -121,14 +124,26 @@ def get_option_quote(option_id: str) -> dict:
     return {"bid": round(bid, 2), "ask": round(ask, 2)}
 
 
-def find_0dte_atm_option(ticker: str, option_type: str, spot: float) -> dict:
+def nearest_expiration(ticker: str) -> str:
+    """Earliest listed expiration on or after today (YYYY-MM-DD)."""
     today_str = _now().strftime("%Y-%m-%d")
+    chain = rh.options.get_chains(ticker) or {}
+    dates = sorted(d for d in chain.get("expiration_dates", []) if d >= today_str)
+    if not dates:
+        raise RuntimeError(f"No option expirations listed for {ticker}")
+    return dates[0]
+
+
+def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bool = False) -> dict:
+    """At-the-money contract expiring today. nearest=True: use the earliest expiration on/after today."""
+    today_str = nearest_expiration(ticker) if nearest else _now().strftime("%Y-%m-%d")
     chains = rh.options.find_options_by_expiration(
         ticker, expirationDate=today_str, optionType=option_type.lower()
     )
     chains = [c for c in (chains or []) if c and _price(c.get("strike_price")) is not None]
     if not chains:
-        raise RuntimeError(f"No 0DTE {option_type} contracts found for {ticker} on {today_str}")
+        what = "nearest-expiry" if nearest else "0DTE"
+        raise RuntimeError(f"No {what} {option_type} contracts found for {ticker} on {today_str}")
 
     closest = min(chains, key=lambda c: abs(float(c["strike_price"]) - spot))
     quote = get_option_quote(closest["id"])
@@ -558,24 +573,31 @@ def _paper_watch(t: dict, now: datetime, cutoff: datetime, qty: int, say) -> Non
         return
     if not _triggered(t["action"], t["spot"], t["trigger"]):
         return
+    _paper_enter(t, now, qty, say, max_fails=PAPER_MAX_QUOTE_FAILS)
+
+
+def _paper_enter(t: dict, now: datetime, qty: int, say, max_fails: int) -> bool:
+    """Simulate buying the ATM contract at the ask. Returns True if the paper trade is now HOLDING."""
     try:
-        opt = find_0dte_atm_option(t["ticker"], t["option_type"], t["spot"])
+        opt = find_0dte_atm_option(t["ticker"], t["option_type"], t["spot"], nearest=t.get("nearest", False))
     except Exception as e:
         t["fails"] += 1
-        if t["fails"] >= PAPER_MAX_QUOTE_FAILS:
+        if t["fails"] >= max_fails:
             t["state"] = "NO_ENTRY"
-            say(t["ticker"], "NO ENTRY", f"triggered but no usable 0DTE contract after {t['fails']} tries: {e}")
+            say(t["ticker"], "NO ENTRY", f"signal/trigger at {t['spot']:.2f} but no usable contract: {e}")
         else:
             say(t["ticker"], "DATA", f"triggered at {t['spot']:.2f} but contract lookup failed ({e}); retrying")
-        return
+        return False
     t.update(state="HOLDING", opt=opt, entry_spot=t["spot"], entry_ts=now.timestamp(),
              entry_fill=opt["ask"], entry_limit=round(opt["ask"] + 0.02, 2), fails=0)
     contract = f"{opt['expiration']} ${opt['strike']:g} {opt['type'].upper()}"
     t["contract"] = contract
     say(t["ticker"], "ENTRY (SIM)",
-        f"spot {t['spot']:.2f} crossed {t['trigger']:.2f} -> would BUY {qty} {contract} | "
+        (f"{t['action']} signal at spot {t['spot']:.2f}" if t.get("source") == "signal"
+         else f"spot {t['spot']:.2f} crossed {t['trigger']:.2f}") + f" -> would BUY {qty} {contract} | "
         f"bid {opt['bid']:.2f} / ask {opt['ask']:.2f} | live limit would be {t['entry_limit']:.2f} | "
         f"cost ${opt['ask'] * 100 * qty:,.2f}", contract=contract, bid=opt["bid"], ask=opt["ask"])
+    return True
 
 
 def _paper_hold(t: dict, now: datetime, qty: int, say) -> None:
@@ -643,7 +665,139 @@ def _paper_summary(trades: list[dict], qty: int) -> dict:
                 f"at live limit prices {worse:+,.2f} | assumes instant fills, real results will be worse")
     return {"headline": headline, "lines": lines, "trades_closed": len(closed), "winners": wins,
             "pnl": round(pnl, 2), "pnl_at_limits": round(worse, 2),
-            "states": {t["ticker"] + ":" + t["action"]: t["state"] for t in trades}}
+            "states": {t["ticker"] + ":" + t["action"]: t["state"] for t in trades},
+            "trades": [{k: t.get(k) for k in ("ticker", "action", "state", "contract", "exit_reason", "pnl")} for t in trades]}
+
+
+# ---------------------------------------------------------------- signal-driven paper trading (NO orders)
+
+BAR_POLL_S = 20   # how often to re-pull 5-minute bars (a new bar completes every 5 minutes)
+
+
+def fetch_bars(ticker: str, now: datetime) -> list[dict]:
+    """Completed regular-session 5-minute bars for the past week (warm-up for ADX/EMA)."""
+    raw = rh.stocks.get_stock_historicals(ticker, interval="5minute", span="week", bounds="regular")
+    return ta.completed_bars(ta.parse_bars([r for r in (raw or []) if r and r.get("symbol", ticker) == ticker]), now)
+
+
+def run_signal_paper_session(tickers: list[str], qty: int = 1, max_hold_seconds: int = 360,
+                             nearest: bool = False, max_trades_per_ticker: int = 3,
+                             entry_cutoff: dtime = dtime(15, 30), cfg: "ta.SignalConfig | None" = None,
+                             poll_s: float = 2.0, heartbeat_s: float = 60.0,
+                             log_dir: str = "logs", out=print) -> dict:
+    """Scan tickers with live data, generate BUY_CALL/BUY_PUT signals from the technical rules in
+    ta_signals.py, and simulate each trade. Never places orders.
+
+    Each completed 5-minute bar prints an ANALYSIS line per ticker. A signal enters only when it is
+    fresh (it was not already on for the previous bar), the ticker is flat, it is before
+    `entry_cutoff`, and the ticker has traded fewer than `max_trades_per_ticker` times.
+    """
+    cfg = cfg or ta.SignalConfig()
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"paper_signals_{_now():%Y-%m-%d}.jsonl")
+    log_f = open(log_path, "a", encoding="utf-8")
+
+    def say(ticker: str, event: str, msg: str, **data) -> None:
+        now = _now()
+        out(f"{now:%H:%M:%S}  {ticker:<5} {event:<12} {msg}")
+        log_f.write(json.dumps({"ts": now.isoformat(), "ticker": ticker, "event": event, "msg": msg, **data},
+                               default=str) + "\n")
+        log_f.flush()
+
+    watch = {t.upper(): {"last_bar": None, "last_signal": None, "last_fetch": 0.0, "n": 0, "holding": None}
+             for t in tickers}
+    trades: list[dict] = []
+    say("-", "START", f"SIGNAL PAPER session, no orders will be placed | watching {', '.join(watch)} | qty {qty} | "
+        f"max hold {max_hold_seconds}s | entries until {entry_cutoff:%H:%M} ET | "
+        f"{'nearest' if nearest else '0DTE'} expiry | log {log_path}")
+    say("-", "RULES", f"5-min bars: ADX({cfg.adx_len})>={cfg.adx_min:g}, close vs VWAP, EMA{cfg.ema_fast}/{cfg.ema_slow}, "
+        f"+DI/-DI, volume>={cfg.vol_mult:g}x avg({cfg.vol_avg_len}) | TP {cfg.tp_atr:g}xATR, stop {cfg.stop_atr:g}xATR")
+    ensure_login()
+
+    waiting_announced = False
+    last_hb = 0.0
+    try:
+        while True:
+            now = _now()
+            holding = [w["holding"] for w in watch.values() if w["holding"]]
+            if not market_open(now) and not holding:
+                if now.weekday() >= 5 or now.time() >= MARKET_CLOSE:
+                    say("-", "CLOSED", "market closed; ending session")
+                    break
+                if not waiting_announced:
+                    say("-", "WAITING", "market opens 09:30 ET; scanning starts then")
+                    waiting_announced = True
+                time.sleep(poll_s)
+                continue
+
+            for ticker, w in watch.items():
+                if w["holding"]:
+                    _paper_hold(w["holding"], now, qty, say)
+                    if w["holding"]["state"] != "HOLDING":
+                        w["holding"] = None
+
+                if now.timestamp() - w["last_fetch"] < BAR_POLL_S:
+                    continue
+                w["last_fetch"] = now.timestamp()
+                try:
+                    bars = fetch_bars(ticker, now)
+                except Exception as e:
+                    say(ticker, "DATA", f"bars unavailable: {e}")
+                    continue
+                if not bars or bars[-1]["t"] == w["last_bar"]:
+                    continue
+                w["last_bar"] = bars[-1]["t"]
+                res = ta.evaluate(bars, cfg=cfg)
+                sig = res["signal"]
+                say(ticker, "ANALYSIS", f"bar {bars[-1]['t']:%H:%M} | {ta.describe(res)}"
+                    + (f" => {sig}" if sig else ""), ind=res["ind"], signal=sig)
+
+                fresh = sig is not None and sig != w["last_signal"]
+                w["last_signal"] = sig
+                if not fresh:
+                    continue
+                if w["holding"]:
+                    say(ticker, "SIGNAL", f"{sig} ignored: already holding a paper position")
+                    continue
+                if now.time() >= entry_cutoff:
+                    say(ticker, "SIGNAL", f"{sig} ignored: past entry cutoff {entry_cutoff:%H:%M}")
+                    continue
+                if w["n"] >= max_trades_per_ticker:
+                    say(ticker, "SIGNAL", f"{sig} ignored: {max_trades_per_ticker} trade(s) already today")
+                    continue
+                try:
+                    spot = get_live_spot(ticker)
+                except Exception as e:
+                    say(ticker, "DATA", f"{sig} signal but spot unavailable: {e}")
+                    continue
+                res = ta.evaluate(bars, spot=spot, cfg=cfg)  # levels from the live price
+                lv = res["levels"]
+                t = {"ticker": ticker, "action": sig, "option_type": "call" if sig == "BUY_CALL" else "put",
+                     "trigger": spot, "tp": lv["take_profit"], "stop": lv["stop"], "max_hold": max_hold_seconds,
+                     "state": "WATCHING", "fails": 0, "spot": spot, "nearest": nearest, "source": "signal"}
+                say(ticker, "SIGNAL", f"{sig} at spot {spot:.2f} | TP {t['tp']:.2f} | stop {t['stop']:.2f} "
+                    f"(ATR {res['ind']['atr']:.2f})", levels=lv)
+                trades.append(t)
+                w["n"] += 1
+                if _paper_enter(t, now, qty, say, max_fails=1):
+                    w["holding"] = t
+
+            if now.timestamp() - last_hb >= heartbeat_s:
+                last_hb = now.timestamp()
+                _paper_heartbeat([w["holding"] for w in watch.values() if w["holding"]], now, say)
+            time.sleep(poll_s)
+    except KeyboardInterrupt:
+        say("-", "STOPPED", "interrupted by user; open paper trades are marked unclosed")
+        for t in trades:
+            if t["state"] == "HOLDING":
+                t["state"] = "UNCLOSED"
+
+    summary = _paper_summary(trades, qty)
+    say("-", "SUMMARY", summary["headline"], summary=summary)
+    for line in summary["lines"]:
+        out("    " + line)
+    log_f.close()
+    return summary
 
 
 # ---------------------------------------------------------------- CLI
@@ -661,8 +815,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-parallel", type=int, default=4)
     parser.add_argument("--poll", type=float, default=2.0, help="paper mode: seconds between price checks")
     parser.add_argument("--heartbeat", type=float, default=60.0, help="paper mode: seconds between status lines")
+    parser.add_argument("--watch", nargs="+", metavar="TICKER",
+                        help="paper mode: generate signals from live technicals for these tickers (no commands file)")
+    parser.add_argument("--max-hold", type=int, default=360, help="--watch: max seconds to hold a paper trade")
+    parser.add_argument("--max-trades", type=int, default=3, help="--watch: max paper trades per ticker per day")
+    parser.add_argument("--nearest-expiry", action="store_true",
+                        help="--watch: use the nearest expiration when the ticker has no 0DTE contracts")
     args = parser.parse_args(argv)
 
+    if args.watch and not args.paper:
+        parser.error("--watch is only available with --paper (signals are not approved for live trading)")
+    if args.paper and args.watch:
+        run_signal_paper_session(args.watch, qty=args.qty, max_hold_seconds=args.max_hold,
+                                 nearest=args.nearest_expiry, max_trades_per_ticker=args.max_trades,
+                                 poll_s=args.poll, heartbeat_s=args.heartbeat)
+        return 0
     if args.paper:
         run_paper_session(args.commands, args.tickers, args.qty, poll_s=args.poll, heartbeat_s=args.heartbeat)
         return 0

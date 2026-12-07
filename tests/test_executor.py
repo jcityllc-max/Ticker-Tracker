@@ -173,6 +173,104 @@ f = FakeRH([601], ask=None)
 summ, lines, _ = paper(f, {"abandon_cutoff_est": "2026-12-08T15:30:00", "commands": [cmd("SPY", "BUY_CALL", 600, 603, 598), {"ticker": "DIA", "action": "NO_TRADE"}]}, T10)
 ok("paper: missing quotes -> NO_ENTRY after retries; NO_TRADE skipped", summ["states"]["SPY:BUY_CALL"] == "NO_ENTRY" and any("SKIP" in l and "DIA" in l for l in lines) and f.calls == [], lines)
 
-TOTAL = 20
+
+# ---------------- technical signals (ta_signals.py) and signal-driven paper mode
+import ta_signals as ta
+from datetime import timedelta, timezone
+
+def synth_raw(trend_start, slope, base=600.0, vol_base=1000, vol_trend=2200, days_back=1, end=None):
+    """Robinhood-style raw 5-min bars: a quiet prior day, a quiet open, then a steady trend with heavier volume."""
+    rows, rnd = [], __import__("random").Random(3)
+    day0 = trend_start.replace(hour=9, minute=30) - timedelta(days=days_back)
+    def add(t, o, c, v):
+        h, l = max(o, c) + 0.05, min(o, c) - 0.05
+        rows.append({"begins_at": t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"), "open_price": f"{o:.4f}",
+                     "close_price": f"{c:.4f}", "high_price": f"{h:.4f}", "low_price": f"{l:.4f}",
+                     "volume": v, "session": "reg", "interpolated": False, "symbol": "TSLA"})
+    px = base
+    for i in range(78):  # prior day, choppy
+        o = px; px = base + rnd.uniform(-0.3, 0.3); add(day0 + timedelta(minutes=5 * i), o, px, vol_base)
+    t = trend_start.replace(hour=9, minute=30)
+    while t < (end or trend_start.replace(hour=15, minute=55)):
+        o = px
+        px = px + slope if t >= trend_start else base + rnd.uniform(-0.3, 0.3)
+        add(t, o, px, vol_trend if t >= trend_start else vol_base)
+        t += timedelta(minutes=5)
+    return rows
+
+up_raw = synth_raw(datetime(2026, 12, 8, 10, 0, tzinfo=ex.EST), +0.6)
+dn_raw = synth_raw(datetime(2026, 12, 8, 10, 0, tzinfo=ex.EST), -0.6)
+at = lambda h, m: datetime(2026, 12, 8, h, m, tzinfo=ex.EST)
+
+# S1 / S2 rules
+bars = ta.completed_bars(ta.parse_bars(up_raw), at(10, 30))
+r = ta.evaluate(bars, spot=bars[-1]["close"])
+ok("signals: uptrend + volume -> BUY_CALL with TP above / stop below", r["signal"] == "BUY_CALL" and r["levels"]["take_profit"] > r["levels"]["entry_ref"] > r["levels"]["stop"], ta.describe(r))
+bars = ta.completed_bars(ta.parse_bars(dn_raw), at(10, 30))
+r = ta.evaluate(bars, spot=bars[-1]["close"])
+ok("signals: downtrend + volume -> BUY_PUT with TP below / stop above", r["signal"] == "BUY_PUT" and r["levels"]["take_profit"] < r["levels"]["entry_ref"] < r["levels"]["stop"], ta.describe(r))
+# S3 quiet market -> no signal; S4 warm-up; S5 forming bar excluded
+bars = ta.completed_bars(ta.parse_bars(up_raw), at(9, 55))
+r = ta.evaluate(bars)
+ok("signals: choppy open -> no signal (ADX low / volume normal)", r["ready"] and r["signal"] is None, ta.describe(r))
+r = ta.evaluate(ta.parse_bars(up_raw)[:10])
+ok("signals: too few bars -> warming up, no signal", not r["ready"] and r["signal"] is None and "warming up" in r["note"], r)
+cb = ta.completed_bars(ta.parse_bars(up_raw), at(10, 52))
+ok("signals: bar still forming (10:50) is excluded at 10:52", cb[-1]["t"] == at(10, 45), cb[-1]["t"])
+
+# S6 full signal-driven paper session on a simulated clock
+def signal_paper(raw, start, **kw):
+    clk = Clock(start); real_time = ex.time
+    ex._now = clk.now; ex.time = types.SimpleNamespace(sleep=clk.sleep, time=lambda: clk.t.timestamp())
+    parsed = ta.parse_bars(raw)
+    def spot_now():
+        done = [b for b in parsed if b["t"] <= clk.t]
+        return done[-1]["close"] if done else parsed[0]["open"]
+    f = FakeRH([0], quote_fn=lambda _s: call_quote(spot_now()))
+    use(f)
+    ex.rh.stocks = types.SimpleNamespace(
+        get_latest_price=lambda t, **k: [spot_now()],
+        get_stock_historicals=lambda t, **k: [r for r in raw if datetime.fromisoformat(r["begins_at"].replace("Z", "+00:00")) <= clk.t])
+    ex.rh.options.get_chains = lambda t: {"expiration_dates": ["2026-12-11", "2026-12-18"]}
+    lines, d = [], tempfile.mkdtemp()
+    try:
+        summ = ex.run_signal_paper_session(["tsla"], log_dir=d, out=lines.append, poll_s=5, heartbeat_s=300, **kw)
+    finally:
+        ex.time = real_time; ex._now = lambda: IN_HOURS
+    return summ, lines, f
+
+summ, lines, f = signal_paper(up_raw, at(9, 25), max_hold_seconds=600)
+sig_lines = [l for l in lines if " SIGNAL " in l]
+ok("signal paper: waits for open, prints ANALYSIS each bar", any("WAITING" in l for l in lines) and sum(" ANALYSIS " in l for l in lines) > 50, lines[:6])
+ok("signal paper: BUY_CALL signal -> simulated entry and exit", summ["trades_closed"] >= 1 and summ["trades"][0]["action"] == "BUY_CALL" and any("ENTRY (SIM)" in l for l in lines), sig_lines)
+ok("signal paper: one entry per fresh signal (no re-entry while signal stays on)", len([l for l in lines if "ENTRY (SIM)" in l]) == 1, sig_lines)
+ok("signal paper: placed NO orders", f.calls == [], f.calls)
+ok("signal paper: ends after the close", "CLOSED" in lines[-len(summ["lines"]) - 2] or any("market closed" in l for l in lines), lines[-4:])
+
+# S7 no 0DTE contract -> NO ENTRY; with nearest expiry -> trades the nearest listed date
+orig = FakeRH.__init__
+summ, lines, f = signal_paper(up_raw, at(9, 25), max_hold_seconds=600)
+ex_find = ex.find_0dte_atm_option
+seen = {}
+def no_0dte(t, typ, spot, nearest=False):
+    if not nearest: raise RuntimeError(f"No 0DTE {typ} contracts found for {t} on 2026-12-08")
+    seen["exp"] = ex.nearest_expiration(t); return {"id": "x", "strike": 640.0, "expiration": seen["exp"], "type": typ, "bid": 1.0, "ask": 1.1}
+ex.find_0dte_atm_option = no_0dte
+try:
+    summ, lines, _ = signal_paper(up_raw, at(9, 25), max_hold_seconds=600)
+    ok("signal paper: no 0DTE contract -> NO ENTRY", any("NO ENTRY" in l and "0DTE" in l for l in lines) and summ["trades_closed"] == 0, [l for l in lines if "NO ENTRY" in l or "SIGNAL" in l])
+    summ, lines, _ = signal_paper(up_raw, at(9, 25), max_hold_seconds=600, nearest=True)
+    ok("signal paper: --nearest-expiry uses earliest listed expiration", seen.get("exp") == "2026-12-11" and summ["trades_closed"] >= 1, seen)
+finally:
+    ex.find_0dte_atm_option = ex_find
+
+# CLI guard: --watch never runs live
+try:
+    ex.main(["--live", "--watch", "TSLA"]); guard = False
+except SystemExit as e:
+    guard = e.code == 2
+ok("CLI: --watch is refused without --paper", guard)
+
+TOTAL = 33
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
