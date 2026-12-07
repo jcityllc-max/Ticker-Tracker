@@ -1,0 +1,25 @@
+{
+  "abandon_cutoff_est": "2026-12-07T15:30:00-05:00",
+  "commands": [
+    {
+      "ticker": "SPY",
+      "action": "BUY_CALL",
+      "trigger_price": 600.00,
+      "take_profit_climax": 602.50,
+      "abandon_invalid_price": 598.75,
+      "max_hold_seconds": 360
+    },
+    {
+      "ticker": "QQQ",
+      "action": "BUY_PUT",
+      "trigger_price": 515.00,
+      "take_profit_climax": 512.00,
+      "abandon_invalid_price": 516.50,
+      "max_hold_seconds": 300
+    },
+    {
+      "ticker": "IWM",
+      "action": "NO_TRADE"
+    }
+  ]
+}

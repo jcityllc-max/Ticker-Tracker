@@ -1,0 +1,4 @@
+robin-stocks>=3.4,<4
+pyotp>=2.9
+# The executor uses mcp.server.fastmcp.FastMCP, which mcp 2.x renamed. Keep below 2.
+mcp>=1.0,<2

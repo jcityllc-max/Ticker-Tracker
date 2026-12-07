@@ -1,0 +1,12 @@
+# Secrets: never commit Robinhood credentials
+.env
+.env.*
+!.env.example
+# robin_stocks saved login sessions
+*.pickle
+.tokens/
+# Generated each run by the Take Action Report
+signals/latest_commands.json
+__pycache__/
+*.pyc
+.venv/
