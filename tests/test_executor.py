@@ -10,11 +10,14 @@ os.environ.update(RH_USERNAME="u", RH_PASSWORD="p")
 import robinhood_executor as ex
 
 ex.POLL_S = 0; ex.SPOT_POLL_S = 0.01; ex.ENTRY_FILL_TIMEOUT_S = 0.05; ex.EXIT_FILL_TIMEOUT_S = 0.05
+from datetime import datetime
+IN_HOURS = datetime(2026, 12, 8, 10, 0, tzinfo=ex.EST)  # Tuesday 10:00 ET
+ex._now = lambda: IN_HOURS
 
 class FakeRH:
     """Scriptable fake of the robin_stocks calls the executor uses."""
-    def __init__(s, spots, bid=1.00, ask=1.10, entry_fill=None, exit_fills=None, positions=None):
-        s.spots = list(spots); s.bid, s.ask = bid, ask
+    def __init__(s, spots, bid=1.00, ask=1.10, entry_fill=None, exit_fills=None, positions=None, quote_fn=None):
+        s.spots = list(spots); s.bid, s.ask = bid, ask; s.quote_fn = quote_fn; s.last_spot = None
         s.entry_fill = entry_fill            # qty that fills on entry (None = all)
         s.exit_fills = list(exit_fills or [])  # qty filled per exit attempt (default: all)
         s.orders = {}; s.calls = []; s.positions = positions or []; s.lock = threading.Lock()
@@ -22,7 +25,7 @@ class FakeRH:
         s.stocks = types.SimpleNamespace(get_latest_price=s._spot)
         s.options = types.SimpleNamespace(
             find_options_by_expiration=lambda *a, **k: [{"id": f"opt{x}", "strike_price": str(x)} for x in (598, 600, 602)],
-            get_option_market_data_by_id=lambda i: [{"bid_price": s.bid, "ask_price": s.ask}],
+            get_option_market_data_by_id=lambda i: [s.quote_fn(s.last_spot) if s.quote_fn else {"bid_price": s.bid, "ask_price": s.ask}],
             get_open_option_positions=lambda: s.positions,
             get_option_instrument_data_by_id=lambda i: {"expiration_date": "2026-12-07", "strike_price": "600.0", "type": "call"},
         )
@@ -34,7 +37,8 @@ class FakeRH:
         s.profiles = types.SimpleNamespace(load_account_profile=lambda: {"buying_power": "1000"})
     def _spot(s, t, **k):
         with s.lock:
-            return [s.spots.pop(0) if len(s.spots) > 1 else s.spots[0]]
+            s.last_spot = s.spots.pop(0) if len(s.spots) > 1 else s.spots[0]
+            return [s.last_spot]
     def _new(s, kind, qty, fill, price):
         with s.lock:
             oid = f"{kind}{len(s.orders)}"
@@ -109,5 +113,66 @@ cmds["abandon_cutoff_est"] = "2099-01-01T15:30:00"; json.dump(cmds, open(p, "w")
 f = use(FakeRH([601])); rc = ex.main(["--dry-run", "--commands", p, "--tickers", "spy"])
 ok("CLI --dry-run runs batch, no orders", rc == 0 and not f.calls)
 
-print(f"\n{11 - len(FAILS)}/11 passed")
+
+# 12 live guard: no entries outside market hours
+ex._now = lambda: datetime(2026, 12, 8, 8, 0, tzinfo=ex.EST)
+f = use(FakeRH([601])); r = scalp()
+ok("live: pre-market -> MARKET CLOSED, no orders", isinstance(r, str) and r.startswith("[MARKET CLOSED") and not f.calls, r)
+ex._now = lambda: IN_HOURS
+
+# ---------------- paper mode, on a simulated clock (sleep advances the clock; nothing really waits)
+class Clock:
+    def __init__(s, start): s.t = start
+    def now(s): return s.t
+    def sleep(s, sec):
+        from datetime import timedelta
+        s.t = s.t + timedelta(seconds=sec)
+
+def paper(fake, commands, start, **kw):
+    clk = Clock(start); real_time = ex.time
+    ex._now = clk.now; ex.time = types.SimpleNamespace(sleep=clk.sleep, time=lambda: clk.t.timestamp())
+    use(fake); lines = []
+    d = tempfile.mkdtemp(); path = os.path.join(d, "cmds.json"); json.dump(commands, open(path, "w"))
+    try:
+        summ = ex.run_paper_session(path, poll_s=2, heartbeat_s=60, log_dir=os.path.join(d, "logs"), out=lines.append, **kw)
+    finally:
+        ex.time = real_time; ex._now = lambda: IN_HOURS
+    log = [json.loads(x) for x in open(os.path.join(d, "logs", os.listdir(os.path.join(d, "logs"))[0]))]
+    return summ, lines, log
+
+def cmd(t, a, trig, tp, stop, hold=360): return {"ticker": t, "action": a, "trigger_price": trig, "take_profit_climax": tp, "abandon_invalid_price": stop, "max_hold_seconds": hold}
+call_quote = lambda spot: {"bid_price": round(max(0.05, 1.0 + (spot - 600) * 0.5), 2), "ask_price": round(max(0.10, 1.1 + (spot - 600) * 0.5), 2)}
+T10 = datetime(2026, 12, 8, 10, 0, tzinfo=ex.EST)
+
+# P1 trigger -> TP, profit, no orders
+f = FakeRH([599, 599.5, 600.5, 601, 602, 603.1], quote_fn=call_quote)
+summ, lines, log = paper(f, {"abandon_cutoff_est": "2026-12-08T15:30:00", "commands": [cmd("SPY", "BUY_CALL", 600, 603, 598)]}, T10)
+ok("paper: trigger -> sim entry -> TP exit with profit", summ["trades_closed"] == 1 and summ["pnl"] > 0 and any("PARABOLIC_CLIMAX_TP" in l for l in lines), lines)
+ok("paper: placed NO orders and cancelled nothing", f.calls == [], f.calls)
+ok("paper: wrote JSONL log with entry/exit/summary", [e["event"] for e in log if e["event"] in ("ENTRY (SIM)", "EXIT (SIM)", "SUMMARY")] == ["ENTRY (SIM)", "EXIT (SIM)", "SUMMARY"], log)
+ok("paper: limit-price P&L is worse than bid/ask P&L", summ["pnl_at_limits"] < summ["pnl"], summ)
+
+# P2 put never triggers -> abandoned at cutoff
+f = FakeRH([516], quote_fn=call_quote)
+summ, lines, _ = paper(f, {"abandon_cutoff_est": "2026-12-08T10:05:00", "commands": [cmd("QQQ", "BUY_PUT", 515, 512, 516.5)]}, T10)
+ok("paper: no trigger -> ABANDONED at cutoff, heartbeat shows distance", summ["states"]["QQQ:BUY_PUT"] == "ABANDONED" and any("WATCHING" in l and "1.00 away" in l for l in lines), lines)
+
+# P3 starts pre-market: waits, then trades after the open
+f = FakeRH([601], quote_fn=call_quote)
+summ, lines, _ = paper(f, {"abandon_cutoff_est": "2026-12-08T15:30:00", "commands": [cmd("SPY", "BUY_CALL", 600, 999, 1, hold=60)]}, datetime(2026, 12, 8, 9, 29, tzinfo=ex.EST))
+entry = next(l for l in lines if "ENTRY (SIM)" in l)
+ok("paper: pre-market waits, first entry at/after 09:30", any("WAITING" in l for l in lines) and entry >= "09:30" and summ["states"]["SPY:BUY_CALL"] == "CLOSED", lines)
+
+# P4 still holding near the close -> forced MARKET_CLOSE exit
+f = FakeRH([601], quote_fn=call_quote)
+summ, lines, _ = paper(f, {"abandon_cutoff_est": "2026-12-08T16:00:00", "commands": [cmd("SPY", "BUY_CALL", 600, 999, 1, hold=99999)]}, datetime(2026, 12, 8, 15, 50, tzinfo=ex.EST))
+ok("paper: held into 15:58 -> MARKET_CLOSE exit", any("MARKET_CLOSE" in l for l in lines) and summ["trades_closed"] == 1, lines)
+
+# P5 triggered but no usable quote -> retries then NO_ENTRY
+f = FakeRH([601], ask=None)
+summ, lines, _ = paper(f, {"abandon_cutoff_est": "2026-12-08T15:30:00", "commands": [cmd("SPY", "BUY_CALL", 600, 603, 598), {"ticker": "DIA", "action": "NO_TRADE"}]}, T10)
+ok("paper: missing quotes -> NO_ENTRY after retries; NO_TRADE skipped", summ["states"]["SPY:BUY_CALL"] == "NO_ENTRY" and any("SKIP" in l and "DIA" in l for l in lines) and f.calls == [], lines)
+
+TOTAL = 20
+print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

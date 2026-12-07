@@ -4,11 +4,16 @@ Run with no arguments to start the MCP server (for an MCP client such as Claude 
 Run from a terminal against a commands file:
 
     python3 scripts/robinhood_executor.py --dry-run          # read-only: logs in, quotes, places NO orders
+    python3 scripts/robinhood_executor.py --paper            # paper trading: watches all day, simulates fills, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
     python3 scripts/robinhood_executor.py --dry-run --commands signals/latest_commands.json --tickers SPY QQQ --qty 1
 
 Dry-run does everything a live run does (login, spot price, trigger check, 0DTE contract
-lookup, quotes, order prices) except submit or cancel orders.
+lookup, quotes, order prices) except submit or cancel orders, then exits (one snapshot).
+
+Paper mode never calls any order function. It watches the commands until the cutoff / market
+close, simulates entry at the ask and exit at the bid using live quotes, prints running
+commentary, writes logs/paper_<date>.jsonl, and ends with a P&L summary.
 """
 
 import argparse
@@ -17,7 +22,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 
 import pyotp
@@ -35,12 +40,42 @@ EXIT_STEP = 0.05               # each re-priced exit attempt goes this much furt
 POLL_S = 1                     # order-status polling interval
 SPOT_POLL_S = 2                # spot polling interval while holding
 TERMINAL_STATES = {"filled", "cancelled", "rejected", "failed"}
+MARKET_OPEN = dtime(9, 30)     # regular options session, Eastern
+MARKET_CLOSE = dtime(16, 0)
+PAPER_FORCE_EXIT = dtime(15, 58)   # paper mode closes anything still held at this time
 
 _LOGGED_IN = False
 
 
 def _log(msg: str) -> None:
     print(f"[{datetime.now(EST):%H:%M:%S}] {msg}", file=sys.stderr, flush=True)
+
+
+def _now() -> datetime:
+    return datetime.now(EST)
+
+
+def market_open(now: datetime | None = None) -> bool:
+    """Regular session, Mon-Fri 9:30-16:00 ET. (Exchange holidays are not modelled.)"""
+    now = now or _now()
+    return now.weekday() < 5 and MARKET_OPEN <= now.time() < MARKET_CLOSE
+
+
+def _triggered(action: str, spot: float, trigger_price: float) -> bool:
+    return (action == "BUY_CALL" and spot > trigger_price) or (action == "BUY_PUT" and spot < trigger_price)
+
+
+def _exit_reason(action: str, spot: float | None, take_profit: float, invalidation: float,
+                 elapsed: float, max_hold_seconds: float) -> str | None:
+    """Shared exit rule for live and paper. spot=None (quote failed) -> only the timer applies."""
+    if spot is not None:
+        if (action == "BUY_CALL" and spot >= take_profit) or (action == "BUY_PUT" and spot <= take_profit):
+            return "PARABOLIC_CLIMAX_TP"
+        if (action == "BUY_CALL" and spot <= invalidation) or (action == "BUY_PUT" and spot >= invalidation):
+            return "INVALIDATION_STOP"
+    if elapsed >= max_hold_seconds:
+        return "MAX_HOLD_TIMER"
+    return None
 
 
 def ensure_login() -> None:
@@ -87,7 +122,7 @@ def get_option_quote(option_id: str) -> dict:
 
 
 def find_0dte_atm_option(ticker: str, option_type: str, spot: float) -> dict:
-    today_str = datetime.now(EST).strftime("%Y-%m-%d")
+    today_str = _now().strftime("%Y-%m-%d")
     chains = rh.options.find_options_by_expiration(
         ticker, expirationDate=today_str, optionType=option_type.lower()
     )
@@ -187,18 +222,18 @@ def _scalp(ticker: str, action: str, trigger_price: float, take_profit_climax: f
         return f"[REJECTED] Invalid action '{action}'. Must be BUY_CALL or BUY_PUT."
     if qty < 1:
         return f"[REJECTED] qty must be >= 1 (got {qty})."
-    if abandon_cutoff and datetime.now(EST) >= abandon_cutoff:
+    if abandon_cutoff and _now() >= abandon_cutoff:
         return f"[ABANDONED | RH] {ticker}: past cutoff {abandon_cutoff.isoformat()}, no entry."
 
     option_type = "call" if action == "BUY_CALL" else "put"
     tag = "DRY-RUN" if dry_run else "LIVE"
 
+    if not market_open():
+        return f"[MARKET CLOSED | RH {tag}] {ticker}: no entries outside 9:30-16:00 ET weekdays."
+
     ensure_login()
     spot = get_live_spot(ticker)
-    triggered = (action == "BUY_CALL" and spot > trigger_price) or (
-        action == "BUY_PUT" and spot < trigger_price
-    )
-    if not triggered:
+    if not _triggered(action, spot, trigger_price):
         return f"[PENDING | RH {tag}] {ticker} spot ${spot:.2f} has not crossed trigger ${trigger_price:.2f}."
 
     opt = find_0dte_atm_option(ticker, option_type, spot)
@@ -233,26 +268,18 @@ def _scalp(ticker: str, action: str, trigger_price: float, take_profit_climax: f
     # --- hold: watch spot for TP / stop / timer (timer counts from the fill)
     entry_ts = time.time()
     current_spot = spot
-    exit_reason = "MAX_HOLD_TIMER"
     while True:
         time.sleep(SPOT_POLL_S)
         elapsed = time.time() - entry_ts
         try:
             current_spot = get_live_spot(ticker)
+            polled = current_spot
         except Exception as e:  # never let a bad quote strand the position; timer still applies
             _log(f"{ticker} spot fetch failed while holding: {e}")
-            if elapsed >= max_hold_seconds:
-                break
-            continue
-        if (action == "BUY_CALL" and current_spot >= take_profit_climax) or (
-            action == "BUY_PUT" and current_spot <= take_profit_climax):
-            exit_reason = "PARABOLIC_CLIMAX_TP"
-            break
-        if (action == "BUY_CALL" and current_spot <= abandon_invalid_price) or (
-            action == "BUY_PUT" and current_spot >= abandon_invalid_price):
-            exit_reason = "INVALIDATION_STOP"
-            break
-        if elapsed >= max_hold_seconds:
+            polled = None
+        exit_reason = _exit_reason(action, polled, take_profit_climax, abandon_invalid_price,
+                                   elapsed, max_hold_seconds)
+        if exit_reason:
             break
 
     # --- exit: same contract (by id), re-priced until filled or attempts run out
@@ -296,6 +323,15 @@ def execute_single_0dte_scalp(
         return f"[ERROR | RH] {ticker}: {e}"
 
 
+def load_commands(path: str) -> tuple[dict, datetime]:
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    cutoff = datetime.fromisoformat(payload["abandon_cutoff_est"])
+    if cutoff.tzinfo is None:
+        cutoff = cutoff.replace(tzinfo=EST)
+    return payload, cutoff
+
+
 @mcp.tool()
 def arm_take_action_batch(
     commands_json_path: str = "signals/latest_commands.json",
@@ -309,13 +345,8 @@ def arm_take_action_batch(
     and processes all active BUY_CALL / BUY_PUT commands before abandon_cutoff_est.
     Commands run in parallel (up to max_parallel), so one held trade does not delay the others.
     """
-    with open(commands_json_path, "r", encoding="utf-8") as f:
-        payload = json.load(f)
-
-    abandon_cutoff = datetime.fromisoformat(payload["abandon_cutoff_est"])
-    if abandon_cutoff.tzinfo is None:
-        abandon_cutoff = abandon_cutoff.replace(tzinfo=EST)
-    if datetime.now(EST) >= abandon_cutoff:
+    payload, abandon_cutoff = load_commands(commands_json_path)
+    if _now() >= abandon_cutoff:
         return f"[ABANDONED BATCH] Current time is past cutoff {abandon_cutoff.isoformat()}."
 
     wanted = {t.upper() for t in tickers_filter} if tickers_filter else None
@@ -417,6 +448,204 @@ def emergency_flatten_all(dry_run: bool = False) -> str:
     }, indent=2)
 
 
+# ---------------------------------------------------------------- paper trading (NO orders)
+
+PAPER_MAX_QUOTE_FAILS = 5   # consecutive contract/quote failures before giving up on a command
+
+
+def run_paper_session(commands_json_path: str = "signals/latest_commands.json",
+                      tickers_filter: list[str] | None = None, qty: int = 1,
+                      poll_s: float = 2.0, heartbeat_s: float = 60.0,
+                      log_dir: str = "logs", out=print) -> dict:
+    """Watch the commands with live market data and simulate each trade. Never places orders.
+
+    Simulated fills: entry at the ask, exit at the bid (what a marketable limit would get).
+    The summary also shows P&L at the limit prices the live script would send
+    (ask + $0.02 in, bid - $0.02 out) as a worse case. Each command trades at most once.
+    """
+    payload, cutoff = load_commands(commands_json_path)
+    wanted = {t.upper() for t in tickers_filter} if tickers_filter else None
+
+    os.makedirs(log_dir, exist_ok=True)
+    log_path = os.path.join(log_dir, f"paper_{_now():%Y-%m-%d}.jsonl")
+    log_f = open(log_path, "a", encoding="utf-8")
+
+    def say(ticker: str, event: str, msg: str, **data) -> None:
+        now = _now()
+        out(f"{now:%H:%M:%S}  {ticker:<5} {event:<12} {msg}")
+        log_f.write(json.dumps({"ts": now.isoformat(), "ticker": ticker, "event": event, "msg": msg, **data}) + "\n")
+        log_f.flush()
+
+    trades = []
+    for cmd in payload.get("commands", []):
+        ticker = cmd["ticker"].upper()
+        if wanted and ticker not in wanted:
+            continue
+        if cmd["action"] not in ("BUY_CALL", "BUY_PUT"):
+            say(ticker, "SKIP", f"action {cmd['action']} is not a trade")
+            continue
+        trades.append({
+            "ticker": ticker, "action": cmd["action"],
+            "option_type": "call" if cmd["action"] == "BUY_CALL" else "put",
+            "trigger": float(cmd["trigger_price"]), "tp": float(cmd["take_profit_climax"]),
+            "stop": float(cmd["abandon_invalid_price"]),
+            "max_hold": int(cmd.get("max_hold_seconds", 360)),
+            "state": "WATCHING", "fails": 0, "spot": None,
+        })
+
+    say("-", "START", f"PAPER session, no orders will be placed | {len(trades)} trade(s) | "
+        f"qty {qty} | cutoff {cutoff:%H:%M} ET | log {log_path}")
+    for t in trades:
+        side = ">" if t["action"] == "BUY_CALL" else "<"
+        say(t["ticker"], "ARMED", f"{t['action']} when spot {side} {t['trigger']:.2f} | TP {t['tp']:.2f} | "
+            f"stop {t['stop']:.2f} | max hold {t['max_hold']}s")
+    if trades:
+        ensure_login()
+
+    waiting_announced = False
+    last_hb = 0.0
+    try:
+        while any(t["state"] in ("WATCHING", "HOLDING") for t in trades):
+            now = _now()
+            holding = [t for t in trades if t["state"] == "HOLDING"]
+
+            if not market_open(now) and not holding:
+                if now.weekday() >= 5 or now.time() >= MARKET_CLOSE:
+                    for t in trades:
+                        if t["state"] == "WATCHING":
+                            t["state"] = "NO_ENTRY"
+                            say(t["ticker"], "NO ENTRY", "market closed before trigger")
+                    break
+                if not waiting_announced:
+                    say("-", "WAITING", "market opens 09:30 ET; triggers are not checked before then")
+                    waiting_announced = True
+                time.sleep(poll_s)
+                continue
+
+            for t in trades:
+                if t["state"] == "WATCHING":
+                    _paper_watch(t, now, cutoff, qty, say)
+                elif t["state"] == "HOLDING":
+                    _paper_hold(t, now, qty, say)
+
+            if now.timestamp() - last_hb >= heartbeat_s:
+                last_hb = now.timestamp()
+                _paper_heartbeat(trades, now, say)
+            time.sleep(poll_s)
+    except KeyboardInterrupt:
+        say("-", "STOPPED", "interrupted by user; open paper trades are marked unclosed")
+        for t in trades:
+            if t["state"] == "HOLDING":
+                t["state"] = "UNCLOSED"
+
+    summary = _paper_summary(trades, qty)
+    say("-", "SUMMARY", summary["headline"], summary=summary)
+    for line in summary["lines"]:
+        out("    " + line)
+    log_f.close()
+    return summary
+
+
+def _paper_watch(t: dict, now: datetime, cutoff: datetime, qty: int, say) -> None:
+    if now >= cutoff:
+        t["state"] = "ABANDONED"
+        say(t["ticker"], "ABANDONED", f"cutoff {cutoff:%H:%M} passed before trigger {t['trigger']:.2f} was crossed")
+        return
+    try:
+        t["spot"] = get_live_spot(t["ticker"])
+    except Exception as e:
+        say(t["ticker"], "DATA", f"spot unavailable: {e}")
+        return
+    if not _triggered(t["action"], t["spot"], t["trigger"]):
+        return
+    try:
+        opt = find_0dte_atm_option(t["ticker"], t["option_type"], t["spot"])
+    except Exception as e:
+        t["fails"] += 1
+        if t["fails"] >= PAPER_MAX_QUOTE_FAILS:
+            t["state"] = "NO_ENTRY"
+            say(t["ticker"], "NO ENTRY", f"triggered but no usable 0DTE contract after {t['fails']} tries: {e}")
+        else:
+            say(t["ticker"], "DATA", f"triggered at {t['spot']:.2f} but contract lookup failed ({e}); retrying")
+        return
+    t.update(state="HOLDING", opt=opt, entry_spot=t["spot"], entry_ts=now.timestamp(),
+             entry_fill=opt["ask"], entry_limit=round(opt["ask"] + 0.02, 2), fails=0)
+    contract = f"{opt['expiration']} ${opt['strike']:g} {opt['type'].upper()}"
+    t["contract"] = contract
+    say(t["ticker"], "ENTRY (SIM)",
+        f"spot {t['spot']:.2f} crossed {t['trigger']:.2f} -> would BUY {qty} {contract} | "
+        f"bid {opt['bid']:.2f} / ask {opt['ask']:.2f} | live limit would be {t['entry_limit']:.2f} | "
+        f"cost ${opt['ask'] * 100 * qty:,.2f}", contract=contract, bid=opt["bid"], ask=opt["ask"])
+
+
+def _paper_hold(t: dict, now: datetime, qty: int, say) -> None:
+    elapsed = now.timestamp() - t["entry_ts"]
+    try:
+        t["spot"] = spot = get_live_spot(t["ticker"])
+    except Exception as e:
+        say(t["ticker"], "DATA", f"spot unavailable while holding: {e}")
+        spot = None
+    reason = _exit_reason(t["action"], spot, t["tp"], t["stop"], elapsed, t["max_hold"])
+    if not reason and now.time() >= PAPER_FORCE_EXIT:
+        reason = "MARKET_CLOSE"
+    if not reason:
+        return
+    try:
+        bid = get_option_quote(t["opt"]["id"])["bid"]
+    except Exception as e:
+        t["fails"] += 1
+        if t["fails"] < PAPER_MAX_QUOTE_FAILS:
+            say(t["ticker"], "DATA", f"{reason}: no option quote ({e}); retrying")
+            return
+        bid = 0.0
+        say(t["ticker"], "DATA", f"{reason}: no option quote after {t['fails']} tries; booking exit at $0.00")
+    t.update(state="CLOSED", exit_reason=reason, exit_spot=spot, exit_fill=bid,
+             exit_limit=max(0.01, round(bid - 0.02, 2)), held_s=int(elapsed))
+    pnl = (bid - t["entry_fill"]) * 100 * qty
+    pct = (bid / t["entry_fill"] - 1) * 100 if t["entry_fill"] else 0.0
+    t["pnl"] = pnl
+    spot_txt = f"spot {spot:.2f}" if spot is not None else "spot n/a"
+    say(t["ticker"], "EXIT (SIM)",
+        f"{reason} | {spot_txt} after {int(elapsed)}s -> would SELL {qty} {t['contract']} at bid {bid:.2f} "
+        f"(bought {t['entry_fill']:.2f}) | P&L {pnl:+,.2f} ({pct:+.0f}%)",
+        reason=reason, exit_bid=bid, pnl=round(pnl, 2))
+
+
+def _paper_heartbeat(trades: list[dict], now: datetime, say) -> None:
+    for t in trades:
+        if t["state"] == "WATCHING" and t["spot"] is not None:
+            gap = (t["trigger"] - t["spot"]) if t["action"] == "BUY_CALL" else (t["spot"] - t["trigger"])
+            say(t["ticker"], "WATCHING", f"spot {t['spot']:.2f} | trigger {t['trigger']:.2f} ({gap:.2f} away)")
+        elif t["state"] == "HOLDING":
+            elapsed = int(now.timestamp() - t["entry_ts"])
+            try:
+                mark = f"bid now {get_option_quote(t['opt']['id'])['bid']:.2f} (bought {t['entry_fill']:.2f})"
+            except Exception:
+                mark = "option quote n/a"
+            spot = f"{t['spot']:.2f}" if t["spot"] is not None else "n/a"
+            say(t["ticker"], "HOLDING", f"{t['contract']} | spot {spot} | TP {t['tp']:.2f} / stop {t['stop']:.2f} | "
+                f"{elapsed}s of {t['max_hold']}s | {mark}")
+
+
+def _paper_summary(trades: list[dict], qty: int) -> dict:
+    closed = [t for t in trades if t["state"] == "CLOSED"]
+    pnl = sum(t["pnl"] for t in closed)
+    worse = sum((t["exit_limit"] - t["entry_limit"]) * 100 * qty for t in closed)
+    wins = sum(1 for t in closed if t["pnl"] > 0)
+    lines = []
+    for t in trades:
+        if t["state"] == "CLOSED":
+            lines.append(f"{t['ticker']:<5} {t['contract']:<26} {t['exit_reason']:<20} held {t['held_s']:>4}s  "
+                         f"in {t['entry_fill']:.2f} out {t['exit_fill']:.2f}  P&L {t['pnl']:+,.2f}")
+        else:
+            lines.append(f"{t['ticker']:<5} {t['action']:<26} {t['state']}")
+    headline = (f"{len(closed)} simulated trade(s), {wins} winner(s) | P&L at bid/ask {pnl:+,.2f} | "
+                f"at live limit prices {worse:+,.2f} | assumes instant fills, real results will be worse")
+    return {"headline": headline, "lines": lines, "trades_closed": len(closed), "winners": wins,
+            "pnl": round(pnl, 2), "pnl_at_limits": round(worse, 2),
+            "states": {t["ticker"] + ":" + t["action"]: t["state"] for t in trades}}
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv: list[str] | None = None) -> int:
@@ -424,12 +653,19 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="read-only run of the commands file; places no orders")
     mode.add_argument("--live", action="store_true", help="run the commands file and place REAL orders")
+    mode.add_argument("--paper", action="store_true",
+                      help="paper trading: watch all day with live data, simulate fills, place NO orders")
     parser.add_argument("--commands", default="signals/latest_commands.json", help="path to commands JSON")
     parser.add_argument("--tickers", nargs="*", help="only these tickers")
     parser.add_argument("--qty", type=int, default=1)
     parser.add_argument("--max-parallel", type=int, default=4)
+    parser.add_argument("--poll", type=float, default=2.0, help="paper mode: seconds between price checks")
+    parser.add_argument("--heartbeat", type=float, default=60.0, help="paper mode: seconds between status lines")
     args = parser.parse_args(argv)
 
+    if args.paper:
+        run_paper_session(args.commands, args.tickers, args.qty, poll_s=args.poll, heartbeat_s=args.heartbeat)
+        return 0
     if not (args.dry_run or args.live):
         mcp.run()  # no mode flag: serve tools to an MCP client
         return 0

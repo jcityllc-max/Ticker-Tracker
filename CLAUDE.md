@@ -12,19 +12,21 @@ the trigger, then exits on take-profit, invalidation stop, or max hold time.
 ```bash
 pip install -r requirements.txt                          # robin-stocks, pyotp, mcp<2
 python3 tests/test_executor.py                           # offline tests (fake Robinhood, no network/credentials)
-python3 scripts/robinhood_executor.py --dry-run          # read-only: logs in, quotes, places NO orders
+python3 scripts/robinhood_executor.py --paper            # paper trading: watches all day, simulated fills, NO orders
+python3 scripts/robinhood_executor.py --dry-run          # read-only one-shot snapshot: logs in, quotes, places NO orders
 python3 scripts/robinhood_executor.py --dry-run --tickers SPY QQQ --qty 1 --commands signals/latest_commands.json
 python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run `python3 tests/test_executor.py` after any change to the executor; it must print `11/11 passed`
-(update the count when adding tests). Add a test to the fake-Robinhood harness for any new order path.
+Run `python3 tests/test_executor.py` after any change to the executor; it must print `20/20 passed`
+(update `TOTAL` when adding tests). Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
 
 - **Never run `--live`, call a tool with `dry_run=False`, or call `emergency_flatten_all`** unless the
-  user explicitly asks for that exact action in the current message. Default to `--dry-run`.
+  user explicitly asks for that exact action in the current message. The user is testing in paper
+  mode first and has not approved live trading. Default to `--paper` / `--dry-run`.
 - **Never commit or print credentials.** Login comes from env vars `RH_USERNAME`, `RH_PASSWORD`,
   `RH_TOTP_SECRET` (see `.env.example`). `.env`, `*.pickle` session files, and the generated
   `signals/latest_commands.json` are gitignored. Ask the user to enter secrets through a secure
@@ -43,6 +45,12 @@ Run `python3 tests/test_executor.py` after any change to the executor; it must p
 - Batch: trades run in parallel (`max_parallel`); the abandon cutoff is checked before every entry.
 - `emergency_flatten_all` cancels all open option orders, then closes **long** positions only;
   shorts are listed, never sold.
+- No entries outside 9:30-16:00 ET weekdays (`market_open`; holidays not modelled).
+- Trigger and exit rules live in `_triggered` / `_exit_reason` and are shared by live and paper
+  mode. Change them there, never in one mode only.
+- Paper mode (`run_paper_session` and `_paper_*`) must never call an `rh.orders` function; the
+  tests assert this. It fills entries at the ask and exits at the bid, also reports P&L at the
+  live limit prices, force-closes at 15:58, and writes `logs/paper_<date>.jsonl` (gitignored).
 - Robinhood has no option market orders via robin_stocks; everything is a `gfd` limit order.
 
 ## Code style
@@ -51,6 +59,9 @@ Run `python3 tests/test_executor.py` after any change to the executor; it must p
 - Tunables are module-level constants at the top of the executor.
 - MCP tools return strings: JSON (`indent=2`) for results, `[TAG | RH] message` for short statuses.
 - Diagnostics go to stderr via `_log`; stdout is reserved for results (and MCP stdio).
+- Use `_now()` (not `datetime.now`) for the current time so tests can control the clock.
+- Tests: `tests/test_executor.py` is a plain script with a fake Robinhood (`FakeRH`) and a
+  simulated clock for paper mode; no pytest needed.
 
 ## Commands file format
 

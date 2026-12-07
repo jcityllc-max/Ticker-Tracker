@@ -10,3 +10,5 @@ signals/latest_commands.json
 __pycache__/
 *.pyc
 .venv/
+# Paper-trading session logs
+logs/
