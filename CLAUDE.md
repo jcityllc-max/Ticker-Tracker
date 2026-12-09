@@ -36,7 +36,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run both test scripts after any change; they must print `33/33 passed` and `25/25 passed`
+Run both test scripts after any change; they must print `33/33 passed` and `29/29 passed`
 (update `TOTAL` when adding tests). Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -84,9 +84,13 @@ Run both test scripts after any change; they must print `33/33 passed` and `25/2
   so it can never be crossed. The call setup (spot > VWAP, DMX >= 50, ADX expanding) must hold
   continuously for `LOCK_AFTER_S` = 5 min, then the trigger locks at that moment's value and is
   passed back as `locked_call_trigger` (puts mirror). Locks clear when they fire or at the anchor
-  flip. A fired entry action is held `ACTION_HOLD_S` = 5 min (no new entries); exits are never
-  delayed. No entries 10:55-11:00 ET or after 15:45; exits on Exit Fast, Parabolic Climax TP,
-  `HOLDING_PERIODS` upper bound, or 15:55.
+  flip. A fired entry action is held `ACTION_HOLD_S` = 5 min (no new entries for that ticker).
+  No entries 10:55-11:00 ET or after 15:45.
+- Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
+  Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit, else
+  at a time limit set by the ENTRY time (`HOLD_SCHEDULE`): 09:30-12:00 -> 15 min, 12:00-15:30 ->
+  5 min, 15:31-16:00 -> 2 min. Exit Fast is commentary only and never closes a trade. 15:55 is
+  a 0DTE safety close. There is no stop loss in this mode.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

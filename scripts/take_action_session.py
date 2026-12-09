@@ -14,8 +14,11 @@ Per ticker, every poll:
     back into the engine. Puts mirror this. Locks clear when they fire or at the anchor flip.
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
- 5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45; exit on Exit Fast,
-    Parabolic Climax take-profit, the ticker's holding period (upper bound), or 15:55.
+ 5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
+ 6. Exits (user's rule): exits are NOT instant. A paper trade exits when spot reaches the
+    Parabolic Climax take-profit, or when its time limit runs out, set by the ENTRY time:
+    09:30-12:00 -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast from the engine
+    is reported in the commentary but does not close the trade. 15:55 is a 0DTE safety close.
 """
 
 import json
@@ -32,7 +35,11 @@ LOCK_AFTER_S = 300          # setup must hold this long before a trigger locks
 ACTION_HOLD_S = 300         # a fired entry action stays latched this long
 ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 ENTRY_END = dtime(15, 45)   # "Now - 3:45 PM (Same-Day Window)"
-ABANDON = dtime(15, 55)     # "At 3:55 PM Close Flip"
+ABANDON = dtime(15, 55)     # "At 3:55 PM Close Flip" (0DTE safety close)
+# Max hold when the Parabolic Climax is not reached, by entry time (user's rule):
+HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
+                 (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
+                 (dtime(23, 59), 2 * 60))   # 3:31 PM to the close
 CHAIN_REFRESH_S = 300
 CHAIN_STRIKE_PCT = 0.08     # strikes within +/-8% of spot feed the GEX calculation
 BAR_REFRESH_S = 20
@@ -44,10 +51,12 @@ ENTRY_SIGNALS = {"BUY_CALL": "call", "BUY_PUT": "put", "REVERSAL_CALL": "call", 
 
 # ---------------------------------------------------------------- helpers
 
-def max_hold_seconds(symbol: str) -> int:
-    """Upper bound of the engine's HOLDING_PERIODS range, e.g. '3–5 min' -> 300."""
-    nums = re.findall(r"\d+", eng.HOLDING_PERIODS.get(symbol, "4–6 min"))
-    return int(nums[-1]) * 60 if nums else 360
+def max_hold_seconds(entry_at: datetime) -> int:
+    """Time limit for a trade that has not reached the Parabolic Climax, by its entry time."""
+    for before, seconds in HOLD_SCHEDULE:
+        if entry_at.time() < before:
+            return seconds
+    return HOLD_SCHEDULE[-1][1]
 
 
 def plain(md: str) -> str:
@@ -169,10 +178,10 @@ def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datet
     contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
              "entry_spot": spot, "entry_at": now, "entry_fill": opt["ask"],
-             "entry_limit": round(opt["ask"] + 0.02, 2), "tp": tp, "max_hold": max_hold_seconds(sym),
+             "entry_limit": round(opt["ask"] + 0.02, 2), "tp": tp, "max_hold": max_hold_seconds(now),
              "state": "HOLDING", "fails": 0}
     say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {qty} {contract} | bid {opt['bid']:.2f} / "
-        f"ask {opt['ask']:.2f} | TP spot {tp:.2f} | max hold {trade['max_hold'] // 60} min | "
+        f"ask {opt['ask']:.2f} | exit at Parabolic Climax {tp:.2f} or after {trade['max_hold'] // 60} min | "
         f"cost ${opt['ask'] * 100 * qty:,.2f} | live mode would ask for your confirmation first",
         contract=contract, bid=opt["bid"], ask=opt["ask"], tp=tp)
     return trade
@@ -240,17 +249,20 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         st["last_sig"] = sig
         say(sym, "ACTION", plain(row["action_md"]), signal=sig, dmx=row["dmx"], gamma=row["gamma"])
 
-    # exits first: never delayed by the latch
+    # exits: Parabolic Climax, or the entry-time hold limit. Exit Fast is commentary only.
     if pos:
         reason = None
-        if sig == "EXIT_FAST":
-            reason = "EXIT_FAST"
-        elif (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
+        if (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
             reason = "PARABOLIC_CLIMAX_TP"
         elif (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
-            reason = "HOLD_PERIOD"
+            reason = f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
         elif now.time() >= ABANDON:
             reason = "ABANDON_3:55"
+        elif sig == "EXIT_FAST" and not pos.get("exit_fast_noted"):
+            pos["exit_fast_noted"] = True
+            held = int((now - pos["entry_at"]).total_seconds())
+            say(sym, "HOLDING", f"Exit Fast signal at {held // 60}:{held % 60:02d} noted; still holding for "
+                f"Parabolic Climax {pos['tp']:.2f} or {pos['max_hold'] // 60}-min limit")
         if reason and _sim_exit(pos, reason, spot, now, qty, say):
             st["position"] = None
 
@@ -324,7 +336,8 @@ def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, neares
         f"{'nearest' if nearest else '0DTE'} expiry | log {log_path}")
     say("-", "RULES", f"trigger locks after setup holds {LOCK_AFTER_S // 60}:00 | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
-        f"{ENTRY_END:%H:%M} | exits: Exit Fast, Parabolic Climax TP, holding period, {ABANDON:%H:%M}")
+        f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
+        f"(12:00-15:30), 2 min (15:31+); Exit Fast is commentary only")
     ex.ensure_login()
 
     states = {t: new_state() for t in tickers}

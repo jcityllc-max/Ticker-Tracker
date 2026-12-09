@@ -161,8 +161,9 @@ ok("engine gamma: equal put/call GEX either side -> zero gamma interpolated to 1
    and g["gamma_state"] == "Gamma Flip Zone", g)
 ok("anchor: 10:30 is 24H window (scale 1.0), 11:00 same-day (0.68)",
    eng.resolve_dynamic_anchor(at(10, 30))["time_scale"] == 1.0 and eng.resolve_dynamic_anchor(at(11, 0))["time_scale"] == 0.68)
-ok("holding periods: AMD max 5 min, TSLA 7 min, META 6 min",
-   (tas.max_hold_seconds("AMD"), tas.max_hold_seconds("TSLA"), tas.max_hold_seconds("META")) == (300, 420, 360))
+ok("time limits by entry time: 9:30-12:00 15 min, 12:00-15:30 5 min, 15:31+ 2 min",
+   [tas.max_hold_seconds(at(h, m)) for h, m in ((9, 30), (11, 59), (12, 0), (15, 30), (15, 31), (15, 59))]
+   == [900, 900, 300, 300, 120, 120])
 
 # ---------------------------------------------------------------- trigger lock (pure)
 
@@ -198,8 +199,16 @@ ok("session: lock happens exactly 5:00 after setup start", (first_lock - first_s
    (setup[0], locked[0]))
 ok("session: Buy Call entry only after the lock, at/above the locked trigger", entries and entries[0][:8] > locked[0][:8]
    and "Buy Call @ >" in entries[0], (locked[0], entries[:1]))
-ok("session: each entry is followed by an exit (holding period / TP / Exit Fast)", len(exits) == len(entries) >= 1
-   and summ["trades_closed"] == len(entries), exits)
+ok("session: each entry is followed by an exit (Parabolic Climax or time limit only)", len(exits) == len(entries) >= 1
+   and summ["trades_closed"] == len(entries)
+   and all("PARABOLIC_CLIMAX_TP" in l or "TIME_LIMIT_" in l or "ABANDON" in l for l in exits), exits)
+held = [(l[:5], int(l.split(" after ")[1].split(" ")[0].split(":")[0]) * 60 + int(l.split(" after ")[1].split(" ")[0].split(":")[1]), l)
+        for l in exits]
+ok("session: time-limit exits match the entry-time schedule (15 / 5 / 2 min)",
+   all(h in (900, 300, 120) for _, h, l in held if "TIME_LIMIT_" in l)
+   and all(h <= 900 for _, h, l in held), held)
+ok("session: a morning trade without a climax is held the full 15 min",
+   any("TIME_LIMIT_15MIN" in l and h == 900 for _, h, l in held) or any("PARABOLIC" in l for _, _, l in held), held)
 e_times = [datetime.strptime("2026-12-09 " + l[:8], "%Y-%m-%d %H:%M:%S") for l in entries]
 ok("session: entries at least 5:00 apart (action held 5 min, new lock needed)",
    all((b - a).total_seconds() >= 300 for a, b in zip(e_times, e_times[1:])), entries)
@@ -219,12 +228,18 @@ ok("anchor window: a signal at 10:55-11:00 is not taken, and the 11:00 flip clea
 # Exit Fast: rally, then a sharp drop below VWAP while holding
 def spike_then_drop(m):
     if m < 30: return 0.0
-    if m < 90: return 0.12 * (m - 30)
-    return 7.2 - 0.6 * (m - 90)
+    if m < 85: return 0.12 * (m - 30)
+    return 6.6 - 0.6 * (m - 85)      # sharp drop while the first call (entered ~10:51) is still held
 ef = Market(path=spike_then_drop, vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
 summ, lines, calls = run_session(ef, at(9, 30))
 ok("Exit Fast or reversal handling: a drop below VWAP produces Exit Fast / Reversal actions",
    any("Exit Fast" in l or "Reversal" in l for l in ev(lines, "ACTION")), ev(lines, "ACTION")[-5:])
+noted = [l for l in lines if " HOLDING " in l and "Exit Fast signal" in l]
+ok("Exit Fast during an open trade is noted, and the trade is still held",
+   bool(noted) and not any("EXIT_FAST" in l for l in ev(lines, "EXIT (SIM)")), (noted, ev(lines, "EXIT (SIM)")[:2]))
+first_exit = ev(lines, "EXIT (SIM)")[0]
+ok("...and that trade then exits only by Parabolic Climax or its 15-min limit",
+   ("TIME_LIMIT_15MIN" in first_exit or "PARABOLIC" in first_exit) and first_exit[:8] > noted[0][:8], (noted[:1], first_exit))
 ok("Exit Fast run placed NO orders", calls == [], calls)
 
 # gamma from the fake chain: 21 strikes x 2 types within +/-8% kept
@@ -248,6 +263,6 @@ except SystemExit as e:
     guard = e.code == 2
 ok("CLI: --take-action refused without --paper", guard)
 
-TOTAL = 25
+TOTAL = 29
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
