@@ -24,7 +24,7 @@ class FakeRH:
         s.login = lambda **k: None
         s.stocks = types.SimpleNamespace(get_latest_price=s._spot)
         s.options = types.SimpleNamespace(
-            find_options_by_expiration=lambda *a, **k: [{"id": f"opt{x}", "strike_price": str(x)} for x in (598, 600, 602)],
+            find_tradable_options=lambda *a, **k: [{"id": f"opt{x}", "strike_price": str(x), "type": k.get("optionType") or "call", "url": f"https://api.robinhood.com/options/instruments/opt{x}/"} for x in (598, 600, 602)],
             get_option_market_data_by_id=lambda i: [s.quote_fn(s.last_spot) if s.quote_fn else {"bid_price": s.bid, "ask_price": s.ask}],
             get_open_option_positions=lambda: s.positions,
             get_option_instrument_data_by_id=lambda i: {"expiration_date": "2026-12-07", "strike_price": "600.0", "type": "call"},

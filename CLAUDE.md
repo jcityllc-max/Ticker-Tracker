@@ -1,8 +1,15 @@
 # Ticker-Tracker
 
-Automated 0DTE options scalping on Robinhood. Two ways to get trade signals:
+Automated 0DTE options scalping on Robinhood. Three ways to get trade signals:
 
-- **Technical signals (primary, paper only so far):** `scripts/ta_signals.py` pulls nothing itself;
+- **Take Action engine (the user's own strategy, primary, paper only so far):**
+  `scripts/take_action_engine.py` is the user's Automated Take Action Report (DMX score, ADX,
+  volume velocity, zero-gamma / GEX, 24H vs same-day anchor, Buy / Reversal / Exit Fast / Wait
+  state machine) on the 12-ticker `WATCHLIST`. `scripts/take_action_session.py` feeds it
+  Robinhood data and paper-trades its actions. The engine file is the user's code: keep edits
+  minimal and marked (`TRIGGER LOCK`, `RECONSTRUCTED`). Its pasted copy was cut off at the
+  final `Wait` branch, which was rebuilt; ask the user for the real ending if it matters.
+- **Starter technical rules (paper only):** `scripts/ta_signals.py` pulls nothing itself;
   `run_signal_paper_session` in the executor fetches 5-minute bars from Robinhood and the rules
   there (ADX / VWAP / EMA9-21 / DI / volume, ATR-based TP and stop) decide `BUY_CALL` / `BUY_PUT`.
 - **Commands file:** `signals/latest_commands.json` with fixed trigger / TP / stop levels.
@@ -17,6 +24,9 @@ expiration with `--nearest-expiry`), then exits on take-profit, invalidation sto
 ```bash
 pip install -r requirements.txt                          # robin-stocks, pyotp, mcp<2
 python3 tests/test_executor.py                           # offline tests (fake Robinhood, no network/credentials)
+python3 tests/test_take_action.py                        # offline tests for the Take Action engine + pipeline
+python3 scripts/robinhood_executor.py --paper --take-action      # Take Action engine, full watchlist, NO orders
+python3 scripts/robinhood_executor.py --paper --take-action --tickers TSLA META
 python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading, NO orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA --nearest-expiry --max-hold 600 --max-trades 3
 python3 scripts/robinhood_executor.py --paper            # paper trading from the commands file, NO orders
@@ -26,7 +36,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run `python3 tests/test_executor.py` after any change to the executor; it must print `33/33 passed`
+Run both test scripts after any change; they must print `33/33 passed` and `25/25 passed`
 (update `TOTAL` when adding tests). Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -34,7 +44,9 @@ Run `python3 tests/test_executor.py` after any change to the executor; it must p
 - **Never run `--live`, call a tool with `dry_run=False`, or call `emergency_flatten_all`** unless the
   user explicitly asks for that exact action in the current message. The user is testing in paper
   mode first and has not approved live trading. Default to `--paper` / `--dry-run`.
-- The technical-signal engine is **paper only**: `--watch` is refused without `--paper`. Do not
+- The user's guardrail: **explicit human confirmation in Claude before any live order.** Any
+  future live wiring of the Take Action engine must stage the order and wait for a yes.
+- `--take-action` and the technical-signal engine are **paper only**: both are refused without `--paper`. Do not
   wire it into live order placement until the user approves that after reviewing paper results.
 - Strategy thresholds are the user's starter choices (all in `SignalConfig`): ADX(14) >= 25,
   close vs session VWAP, EMA 9 vs 21, +DI vs -DI, volume >= 1.5x 20-bar average, TP 1.5x ATR(14),
@@ -68,6 +80,17 @@ Run `python3 tests/test_executor.py` after any change to the executor; it must p
   `--max-trades` per ticker per day, no new entries after 15:30 ET.
 - Indicator math (Wilder ADX/DI/ATR, EMA, VWAP) was checked against an independent pandas
   implementation; keep it pure (no network) so it stays testable.
+- Take Action trigger lock (user's rule): the engine's live call trigger is always above spot,
+  so it can never be crossed. The call setup (spot > VWAP, DMX >= 50, ADX expanding) must hold
+  continuously for `LOCK_AFTER_S` = 5 min, then the trigger locks at that moment's value and is
+  passed back as `locked_call_trigger` (puts mirror). Locks clear when they fire or at the anchor
+  flip. A fired entry action is held `ACTION_HOLD_S` = 5 min (no new entries); exits are never
+  delayed. No entries 10:55-11:00 ET or after 15:45; exits on Exit Fast, Parabolic Climax TP,
+  `HOLDING_PERIODS` upper bound, or 15:55.
+- Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
+  Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
+- Fetch option-chain market data in batches (`option_market_data_batch`); never one request per
+  contract. ATM lookup lists instruments then quotes one contract.
 - Robinhood has no option market orders via robin_stocks; everything is a `gfd` limit order.
 
 ## Code style
@@ -77,8 +100,9 @@ Run `python3 tests/test_executor.py` after any change to the executor; it must p
 - MCP tools return strings: JSON (`indent=2`) for results, `[TAG | RH] message` for short statuses.
 - Diagnostics go to stderr via `_log`; stdout is reserved for results (and MCP stdio).
 - Use `_now()` (not `datetime.now`) for the current time so tests can control the clock.
-- Tests: `tests/test_executor.py` is a plain script with a fake Robinhood (`FakeRH`) and a
-  simulated clock for paper mode; no pytest needed.
+- Tests: `tests/test_executor.py` and `tests/test_take_action.py` are plain scripts with a fake
+  Robinhood and a simulated clock; no pytest needed. Synthetic bars need realistic noise
+  (varying highs/lows): perfectly flat bars make ADX start at 100 and always "regress".
 
 ## Commands file format
 

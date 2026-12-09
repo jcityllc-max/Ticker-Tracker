@@ -4,7 +4,8 @@ Run with no arguments to start the MCP server (for an MCP client such as Claude 
 Run from a terminal against a commands file:
 
     python3 scripts/robinhood_executor.py --dry-run          # read-only: logs in, quotes, places NO orders
-    python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading (ADX/VWAP/EMA/volume), NO orders
+    python3 scripts/robinhood_executor.py --paper --take-action      # your Take Action engine on the 12-ticker watchlist, NO orders
+    python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # starter-rules paper trading (ADX/VWAP/EMA/volume), NO orders
     python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
     python3 scripts/robinhood_executor.py --dry-run --commands signals/latest_commands.json --tickers SPY QQQ --qty 1
@@ -134,23 +135,38 @@ def nearest_expiration(ticker: str) -> str:
     return dates[0]
 
 
+def option_instruments(ticker: str, expiration: str, option_type: str | None = None) -> list[dict]:
+    """Tradable option instruments for one expiration (one paginated request, no market data)."""
+    rows = rh.options.find_tradable_options(ticker, expirationDate=expiration, optionType=option_type) or []
+    return [r for r in rows if r and _price(r.get("strike_price")) is not None and r.get("expiration_date", expiration) == expiration]
+
+
+def option_market_data_batch(instrument_urls: list[str], chunk: int = 40) -> list[dict]:
+    """Market data (quotes, greeks, open interest) for many contracts, `chunk` per request."""
+    out = []
+    for i in range(0, len(instrument_urls), chunk):
+        part = instrument_urls[i:i + chunk]
+        rows = rh.helper.request_get(rh.urls.marketdata_options_url(), "results", {"instruments": ",".join(part)})
+        out.extend(r for r in (rows or []) if r)
+    return out
+
+
 def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bool = False) -> dict:
-    """At-the-money contract expiring today. nearest=True: use the earliest expiration on/after today."""
-    today_str = nearest_expiration(ticker) if nearest else _now().strftime("%Y-%m-%d")
-    chains = rh.options.find_options_by_expiration(
-        ticker, expirationDate=today_str, optionType=option_type.lower()
-    )
-    chains = [c for c in (chains or []) if c and _price(c.get("strike_price")) is not None]
+    """At-the-money contract expiring today. nearest=True: use the earliest expiration on/after today.
+
+    Lists the instruments once and quotes only the chosen contract (not the whole chain)."""
+    expiration = nearest_expiration(ticker) if nearest else _now().strftime("%Y-%m-%d")
+    chains = option_instruments(ticker, expiration, option_type.lower())
     if not chains:
         what = "nearest-expiry" if nearest else "0DTE"
-        raise RuntimeError(f"No {what} {option_type} contracts found for {ticker} on {today_str}")
+        raise RuntimeError(f"No {what} {option_type} contracts found for {ticker} on {expiration}")
 
     closest = min(chains, key=lambda c: abs(float(c["strike_price"]) - spot))
     quote = get_option_quote(closest["id"])
     return {
         "id": closest["id"],
         "strike": float(closest["strike_price"]),
-        "expiration": today_str,
+        "expiration": expiration,
         "type": option_type.lower(),
         **quote,
     }
@@ -821,8 +837,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-trades", type=int, default=3, help="--watch: max paper trades per ticker per day")
     parser.add_argument("--nearest-expiry", action="store_true",
                         help="--watch: use the nearest expiration when the ticker has no 0DTE contracts")
+    parser.add_argument("--take-action", action="store_true",
+                        help="paper mode: run the Take Action engine (watchlist, or --tickers) with trigger locks")
     args = parser.parse_args(argv)
 
+    if args.take_action and not args.paper:
+        parser.error("--take-action is only available with --paper (not approved for live trading)")
+    if args.paper and args.take_action:
+        import take_action_session  # needs pandas/numpy
+        take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll)
+        return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")
     if args.paper and args.watch:
