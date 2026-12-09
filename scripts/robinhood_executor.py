@@ -890,6 +890,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="--live --take-action: stop new entries after this estimated loss ($)")
     parser.add_argument("--approval-timeout", type=float, default=60.0,
                         help="--live --take-action: seconds to wait for Approve on the phone")
+    parser.add_argument("--stop-loss-pct", type=float, default=30.0,
+                        help="--take-action: exit when the option bid is this %% below the entry price (default 30)")
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
     parser.add_argument("--check-live", action="store_true",
                         help="log in, show the account, and test a phone approval round trip; places NO orders")
@@ -904,7 +906,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.take_action:
         import take_action_session  # needs pandas/numpy
         if args.paper:
-            take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll)
+            take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll,
+                                                      stop_loss_pct=args.stop_loss_pct / 100)
             return 0
         import phone_approval
         try:
@@ -912,7 +915,8 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError as e:
             parser.error(f"{e}. Run --setup-phone first.")
         print(f"LIVE TRADING with REAL money: {', '.join(args.tickers or ['full watchlist'])} | qty {args.qty} | "
-              f"max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
+              f"max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f} | "
+              f"stop loss {args.stop_loss_pct:g}% per trade\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
         if not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
             print("Not started.")
@@ -920,7 +924,7 @@ def main(argv: list[str] | None = None) -> int:
         take_action_session.run_take_action(
             args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
             max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
-            approval_timeout=args.approval_timeout)
+            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100)
         return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")

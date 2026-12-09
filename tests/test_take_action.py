@@ -93,7 +93,7 @@ ok("session: Buy Call entry only after the lock, at/above the locked trigger", e
    and "Buy Call @ >" in entries[0], (locked[0], entries[:1]))
 ok("session: each entry is followed by an exit (Parabolic Climax or time limit only)", len(exits) == len(entries) >= 1
    and summ["trades_closed"] == len(entries)
-   and all("PARABOLIC_CLIMAX_TP" in l or "TIME_LIMIT_" in l or "ABANDON" in l for l in exits), exits)
+   and all("PARABOLIC_CLIMAX_TP" in l or "TIME_LIMIT_" in l or "ABANDON" in l or "STOP_LOSS_" in l for l in exits), exits)
 held = [(l[:5], int(l.split(" after ")[1].split(" ")[0].split(":")[0]) * 60 + int(l.split(" after ")[1].split(" ")[0].split(":")[1]), l)
         for l in exits]
 ok("session: time-limit exits match the entry-time schedule (15 / 5 / 2 min)",
@@ -155,6 +155,26 @@ except SystemExit as e:
     guard = e.code == 2
 ok("CLI: --take-action refused without --paper", guard)
 
-TOTAL = 29
+# ---------------------------------------------------------------- 30% stop loss on the option
+import math
+decay = lambda s, k: round(1.2 * math.exp(-abs(s - k) / 3), 2)      # time value shrinks away from the strike
+summ, lines, calls = run_session(ef, at(9, 30), extrinsic=decay)
+sl = [l for l in ev(lines, "EXIT (SIM)") if "STOP_LOSS_30PCT" in l]
+def bought_sold(l):
+    return float(l.split("(bought ")[1].split(")")[0]), float(l.split(" at bid ")[1].split(" ")[0])
+ok("stop loss: falling option exits at STOP_LOSS_30PCT, before its time limit",
+   bool(sl) and int(sl[0].split(" after ")[1].split(":")[0]) < 15, ev(lines, "EXIT (SIM)")[:3])
+b, sbid = bought_sold(sl[0]) if sl else (1, 1)
+ok("stop loss: exit bid is at or below 70% of the entry price, and only just (first poll past the line)",
+   sbid <= round(b * 0.70, 2) and sbid > b * 0.5, (b, sbid, sl[:1]))
+ok("stop loss: a STOP LOSS line explains the trigger", any(" STOP LOSS " in l and "30% below entry" in l for l in lines))
+ok("stop loss: paper mode still placed NO orders", calls == [], calls)
+summ50, lines50, _ = run_session(ef, at(9, 30), extrinsic=decay, stop_loss_pct=0.5)
+sl50 = [l for l in ev(lines50, "EXIT (SIM)") if "STOP_LOSS_50PCT" in l]
+ok("stop loss: --stop-loss-pct 50 waits for a 50% drop instead",
+   not any("STOP_LOSS_30PCT" in l for l in lines50) and (not sl50 or bought_sold(sl50[0])[1] <= round(bought_sold(sl50[0])[0] * 0.5, 2)),
+   sl50[:1])
+
+TOTAL = 34
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

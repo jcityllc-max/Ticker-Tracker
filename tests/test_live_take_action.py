@@ -197,6 +197,21 @@ except ValueError:
     same_ok = True
 ok("phone: reply topic must differ from the notification topic", same_ok)
 
-TOTAL = 23
+# ---------------------------------------------------------------- live 30% stop loss
+import math
+def spike_then_drop(m):
+    if m < 30: return 0.0
+    if m < 85: return 0.12 * (m - 30)
+    return 6.6 - 0.6 * (m - 85)
+drop = Market(path=spike_then_drop, vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+phone = FakePhone()
+summ, lines, calls = live(drop, phone, max_trades=1, extrinsic=lambda s, k: round(1.2 * math.exp(-abs(s - k) / 3), 2))
+ok("live: the phone prompt states the stop loss", "stop loss at option bid" in phone.requests[0][1] and "(-30%)" in phone.requests[0][1],
+   phone.requests[0][1])
+ok("live: option falling 30% -> automatic sell with reason STOP_LOSS_30PCT",
+   any("EXIT (LIVE)" in l and "STOP_LOSS_30PCT" in l for l in lines) and len(orders(calls, "order_sell_option_limit")) >= 1,
+   [l for l in lines if "EXIT" in l or "STOP LOSS" in l][:3])
+
+TOTAL = 25
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

@@ -23,8 +23,9 @@ Per ticker, every poll:
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
  5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
- 6. Exits (user's rule): exits are NOT instant. A paper trade exits when spot reaches the
-    Parabolic Climax take-profit, or when its time limit runs out, set by the ENTRY time:
+ 6. Exits (user's rule): exits are NOT instant. A trade exits when spot reaches the
+    Parabolic Climax take-profit, when the option's bid falls STOP_LOSS_PCT (30%) below the entry
+    price (stop loss), or when its time limit runs out, set by the ENTRY time:
     09:30-12:00 -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast from the engine
     is reported in the commentary but does not close the trade. 15:55 is a 0DTE safety close.
 """
@@ -45,6 +46,7 @@ ACTION_HOLD_S = 300         # a fired entry action stays latched this long
 ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 ENTRY_END = dtime(15, 45)   # "Now - 3:45 PM (Same-Day Window)"
 ABANDON = dtime(15, 55)     # "At 3:55 PM Close Flip" (0DTE safety close)
+STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
 # Max hold when the Parabolic Climax is not reached, by entry time (user's rule):
 HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
                  (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
@@ -282,8 +284,19 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     # exits: Parabolic Climax, or the entry-time hold limit. Exit Fast is commentary only.
     if pos:
         reason = None
+        stop_pct = getattr(broker, "stop_loss_pct", STOP_LOSS_PCT)
+        stop_bid = round(pos["entry_fill"] * (1 - stop_pct), 2)
+        try:
+            bid = ex.get_option_quote(pos["opt"]["id"])["bid"]
+        except Exception:
+            bid = None  # no quote this poll: stop loss checked again next poll
+        pos["last_bid"] = bid
         if (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
             reason = "PARABOLIC_CLIMAX_TP"
+        elif bid is not None and bid <= stop_bid:
+            reason = f"STOP_LOSS_{int(round(stop_pct * 100))}PCT"
+            say(sym, "STOP LOSS", f"option bid {bid:.2f} <= {stop_bid:.2f} ({int(round(stop_pct * 100))}% below entry "
+                f"{pos['entry_fill']:.2f})")
         elif (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
             reason = f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
         elif now.time() >= ABANDON:
@@ -436,7 +449,9 @@ class LiveBroker:
         contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
         title = f"{sym} {sig.replace('_', ' ')}: approve live order?"
         msg = (f"BUY {self.qty} {contract} at limit ${limit:.2f} (ask {opt['ask']:.2f}), max cost ${cost:,.2f}.\n"
-               f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f} or after {max_hold // 60} min.\n"
+               f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f}, stop loss at option bid "
+               f"{limit * (1 - getattr(self, 'stop_loss_pct', STOP_LOSS_PCT)):.2f} (-{int(round(getattr(self, 'stop_loss_pct', STOP_LOSS_PCT) * 100))}%), "
+               f"or after {max_hold // 60} min.\n"
                f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
         self.say(sym, "APPROVAL", f"sent to phone: BUY {self.qty} {contract} limit ${limit:.2f}, max ${cost:,.2f} "
                  f"(expires {int(self.approval_timeout)}s)")
@@ -611,7 +626,8 @@ def account_snapshot() -> dict:
 def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,
                     poll_s: float = 5.0, table_every_s: float = 300.0, log_dir: str = "logs",
                     out=print, live: bool = False, approver=None, max_trades: int = 3,
-                    max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None) -> dict:
+                    max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
+                    stop_loss_pct: float = STOP_LOSS_PCT) -> dict:
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = "live" if live else "paper"
     os.makedirs(log_dir, exist_ok=True)
@@ -639,7 +655,9 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     say("-", "RULES", f"trigger locks after setup holds {LOCK_AFTER_S // 60}:00 | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
         f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
-        f"(12:00-15:30), 2 min (15:31+); Exit Fast is commentary only")
+        f"(12:00-15:30), 2 min (15:31+); stop loss when the option bid is {int(round(stop_loss_pct * 100))}% "
+        f"below entry; Exit Fast is commentary only")
+    broker.stop_loss_pct = stop_loss_pct
     ex.ensure_login()
     if live:
         acct = account_snapshot()
@@ -728,5 +746,6 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
 
 def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,
                           poll_s: float = 5.0, table_every_s: float = 300.0,
-                          log_dir: str = "logs", out=print) -> dict:
-    return run_take_action(tickers, qty, nearest, poll_s, table_every_s, log_dir, out, live=False)
+                          log_dir: str = "logs", out=print, stop_loss_pct: float = STOP_LOSS_PCT) -> dict:
+    return run_take_action(tickers, qty, nearest, poll_s, table_every_s, log_dir, out, live=False,
+                           stop_loss_pct=stop_loss_pct)

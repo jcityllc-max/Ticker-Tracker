@@ -74,7 +74,8 @@ class Clock:
     def sleep(s, sec): s.t = s.t + timedelta(seconds=sec)
 
 
-def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00"):
+def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrinsic=None):
+    """extrinsic(spot, strike) -> time value of a contract (default: flat $1.00)."""
     """fills: list of filled quantities for successive buy/sell orders (default: fully filled)."""
     calls, fills = [], list(fills or [])
     strikes = [round(mkt.base * (1 + k / 100)) for k in range(-10, 11)]
@@ -83,7 +84,7 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00"):
     def opt_quote(i):
         typ, k = ("call", float(i[4:])) if i.startswith("call") else ("put", float(i[3:]))
         intrinsic = max(0.0, (mkt.spot(clk.t) - k) if typ == "call" else (k - mkt.spot(clk.t)))
-        mid = intrinsic + 1.0
+        mid = intrinsic + (extrinsic(mkt.spot(clk.t), k) if extrinsic else 1.0)
         return [{"bid_price": round(mid - 0.05, 2), "ask_price": round(mid + 0.05, 2)}]
     orders = {}
     def order(name):
@@ -129,10 +130,10 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00"):
     return rh, calls
 
 
-def run_session(mkt: Market, start: datetime, fills=None, buying_power="5000.00", tickers=None, **kw):
+def run_session(mkt: Market, start: datetime, fills=None, buying_power="5000.00", tickers=None, extrinsic=None, **kw):
     clk = Clock(start)
     real_time, real_now, real_rh = tas.time, ex._now, ex.rh
-    rh, calls = fake_rh(mkt, clk, fills, buying_power)
+    rh, calls = fake_rh(mkt, clk, fills, buying_power, extrinsic)
     kw.setdefault("live", False)
     ex.rh, ex._now, ex._LOGGED_IN = rh, clk.now, False
     tas.time = types.SimpleNamespace(sleep=clk.sleep, time=lambda: clk.t.timestamp())

@@ -40,8 +40,8 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `33/33 passed`, `29/29 passed` and
-`23/23 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+Run all three test scripts after any change; they must print `33/33 passed`, `34/34 passed` and
+`25/25 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -103,10 +103,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   flip. A fired entry action is held `ACTION_HOLD_S` = 5 min (no new entries for that ticker).
   No entries 10:55-11:00 ET or after 15:45.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
-  Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit, else
-  at a time limit set by the ENTRY time (`HOLD_SCHEDULE`): 09:30-12:00 -> 15 min, 12:00-15:30 ->
-  5 min, 15:31-16:00 -> 2 min. Exit Fast is commentary only and never closes a trade. 15:55 is
-  a 0DTE safety close. There is no stop loss in this mode.
+  Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit; or at
+  the stop loss (user's rule): the option's bid falls `STOP_LOSS_PCT` = 30% below the entry
+  price (`--stop-loss-pct`; stop price rounded to cents; checked every poll, so the sell can land
+  a little past 30%); else at a time limit set by the ENTRY time (`HOLD_SCHEDULE`): 09:30-12:00
+  -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast is commentary only and never
+  closes a trade. 15:55 is a 0DTE safety close.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per
