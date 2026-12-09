@@ -5,6 +5,9 @@ Run from a terminal against a commands file:
 
     python3 scripts/robinhood_executor.py --dry-run          # read-only: logs in, quotes, places NO orders
     python3 scripts/robinhood_executor.py --paper --take-action      # your Take Action engine on the 12-ticker watchlist, NO orders
+    python3 scripts/robinhood_executor.py --setup-phone              # create the private ntfy topics for phone approvals
+    python3 scripts/robinhood_executor.py --check-live               # login + account + phone round trip, NO orders
+    python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on your phone
     python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # starter-rules paper trading (ADX/VWAP/EMA/volume), NO orders
     python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
@@ -818,6 +821,49 @@ def run_signal_paper_session(tickers: list[str], qty: int = 1, max_hold_seconds:
 
 # ---------------------------------------------------------------- CLI
 
+def _setup_phone() -> int:
+    import phone_approval
+    topic, reply = phone_approval.new_topic_names()
+    print(f"""Phone approval setup (ntfy)
+1. Install the free "ntfy" app on your phone (App Store / Google Play).
+2. In the app tap +, subscribe to topic:   {topic}
+3. Tap + again, subscribe to topic:        {reply}   (here you can type STOP to halt trading)
+4. Set these in the terminal you run the script from (keep them private; anyone who knows
+   them can see and answer your prompts):
+       export NTFY_TOPIC={topic}
+       export NTFY_REPLY_TOPIC={reply}
+5. Test it (places NO orders):  python3 scripts/robinhood_executor.py --check-live
+""")
+    return 0
+
+
+def _check_live() -> int:
+    """Read-only readiness check: login, account, phone approval round trip."""
+    import phone_approval
+    ok = True
+    try:
+        ensure_login()
+        profile = rh.profiles.load_account_profile() or {}
+        positions = rh.options.get_open_option_positions() or []
+        print(f"[ok] Robinhood login | buying power ${_price(profile.get('buying_power')) or 0:,.2f} | "
+              f"open option positions: {len(positions)}")
+        print(f"[ok] market data: TSLA spot {get_live_spot('TSLA'):.2f}")
+    except Exception as e:
+        ok = False
+        print(f"[FAIL] Robinhood: {e}")
+    try:
+        approver = phone_approval.PhoneApprover.from_env()
+        print("Sending a TEST approval to your phone. Tap Approve within 60s...")
+        result = approver.request("TEST: approve to confirm setup", "This is a test. No order will be placed.", 60)
+        print(f"[{'ok' if result == 'APPROVED' else 'FAIL'}] phone approval: {result}")
+        ok = ok and result == "APPROVED"
+    except Exception as e:
+        ok = False
+        print(f"[FAIL] phone: {e} (run --setup-phone)")
+    print("READY for a live test." if ok else "NOT ready: fix the items marked FAIL.")
+    return 0 if ok else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
@@ -838,14 +884,43 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--nearest-expiry", action="store_true",
                         help="--watch: use the nearest expiration when the ticker has no 0DTE contracts")
     parser.add_argument("--take-action", action="store_true",
-                        help="paper mode: run the Take Action engine (watchlist, or --tickers) with trigger locks")
+                        help="run the Take Action engine (watchlist, or --tickers); with --paper or --live")
+    parser.add_argument("--max-trades-day", type=int, default=3, help="--live --take-action: max entries per day")
+    parser.add_argument("--max-daily-loss", type=float, default=100.0,
+                        help="--live --take-action: stop new entries after this estimated loss ($)")
+    parser.add_argument("--approval-timeout", type=float, default=60.0,
+                        help="--live --take-action: seconds to wait for Approve on the phone")
+    parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
+    parser.add_argument("--check-live", action="store_true",
+                        help="log in, show the account, and test a phone approval round trip; places NO orders")
     args = parser.parse_args(argv)
 
-    if args.take_action and not args.paper:
-        parser.error("--take-action is only available with --paper (not approved for live trading)")
-    if args.paper and args.take_action:
+    if args.setup_phone:
+        return _setup_phone()
+    if args.check_live:
+        return _check_live()
+    if args.take_action and not (args.paper or args.live):
+        parser.error("--take-action needs --paper or --live")
+    if args.take_action:
         import take_action_session  # needs pandas/numpy
-        take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll)
+        if args.paper:
+            take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll)
+            return 0
+        import phone_approval
+        try:
+            approver = phone_approval.PhoneApprover.from_env()
+        except ValueError as e:
+            parser.error(f"{e}. Run --setup-phone first.")
+        print(f"LIVE TRADING with REAL money: {', '.join(args.tickers or ['full watchlist'])} | qty {args.qty} | "
+              f"max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
+              f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
+        if not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
+            print("Not started.")
+            return 1
+        take_action_session.run_take_action(
+            args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
+            max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
+            approval_timeout=args.approval_timeout)
         return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")

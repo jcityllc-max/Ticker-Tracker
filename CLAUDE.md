@@ -27,6 +27,10 @@ python3 tests/test_executor.py                           # offline tests (fake R
 python3 tests/test_take_action.py                        # offline tests for the Take Action engine + pipeline
 python3 scripts/robinhood_executor.py --paper --take-action      # Take Action engine, full watchlist, NO orders
 python3 scripts/robinhood_executor.py --paper --take-action --tickers TSLA META
+python3 tests/test_live_take_action.py                   # offline tests for live mode + phone approvals (fakes only)
+python3 scripts/robinhood_executor.py --setup-phone      # generate private ntfy topics for phone approvals
+python3 scripts/robinhood_executor.py --check-live       # login + account + phone round trip, NO orders
+python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on the phone
 python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading, NO orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA --nearest-expiry --max-hold 600 --max-trades 3
 python3 scripts/robinhood_executor.py --paper            # paper trading from the commands file, NO orders
@@ -36,17 +40,29 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run both test scripts after any change; they must print `33/33 passed` and `29/29 passed`
-(update `TOTAL` when adding tests). Add a test to the fake-Robinhood harness for any new order path.
+Run all three test scripts after any change; they must print `33/33 passed`, `29/29 passed` and
+`23/23 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
 
 - **Never run `--live`, call a tool with `dry_run=False`, or call `emergency_flatten_all`** unless the
   user explicitly asks for that exact action in the current message. The user is testing in paper
   mode first and has not approved live trading. Default to `--paper` / `--dry-run`.
-- The user's guardrail: **explicit human confirmation in Claude before any live order.** Any
-  future live wiring of the Take Action engine must stage the order and wait for a yes.
-- `--take-action` and the technical-signal engine are **paper only**: both are refused without `--paper`. Do not
+- The user's guardrail: **explicit human confirmation before any live order.** Implemented as a
+  phone prompt (ntfy, `scripts/phone_approval.py`): every live entry waits for Approve with a
+  one-time code; no answer within `--approval-timeout` = skipped; Reject / timeout re-arms the
+  lock and holds the action 5 min (no re-prompting). Approving an entry also approves its
+  automatic exit (an exit that waits for a tap could strand a position). Never weaken this.
+- Live Take Action safety: re-quote after approval and never pay above the approved limit;
+  entry window re-checked after approval; buying power checked before prompting; limits
+  `--max-trades-day` (default 3) and `--max-daily-loss` (default $100, estimated from limit
+  prices); STOP typed into the reply topic or Ctrl+C stops entries and closes positions this
+  session opened (including an order that fills after STOP); exits that cannot fill alert the
+  phone, stop new entries and keep retrying. Positions not opened by the session are never touched.
+- Live start requires typing `LIVE` in an interactive terminal. Claude must never answer that
+  prompt, set the NTFY variables, or tap/post approvals on the user's behalf.
+- The technical-signal engine (`--watch`) is **paper only**: refused without `--paper`. Do not
   wire it into live order placement until the user approves that after reviewing paper results.
 - Strategy thresholds are the user's starter choices (all in `SignalConfig`): ADX(14) >= 25,
   close vs session VWAP, EMA 9 vs 21, +DI vs -DI, volume >= 1.5x 20-bar average, TP 1.5x ATR(14),

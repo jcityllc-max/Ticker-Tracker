@@ -1,0 +1,202 @@
+"""Offline tests for LIVE Take Action mode and phone approvals.
+
+Fake Robinhood (records every order call), fake phone, simulated clock. Nothing leaves the machine.
+Run: python3 tests/test_live_take_action.py
+"""
+import json, os, sys
+from concurrent.futures import Future
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from take_action_fakes import Market, at, run_session, ex, tas  # noqa: E402
+import phone_approval  # noqa: E402
+
+ex.POLL_S = 0
+ex.ENTRY_FILL_TIMEOUT_S = 0.01
+ex.EXIT_FILL_TIMEOUT_S = 0.01
+FAILS = []
+def ok(name, cond, extra=""):
+    print(("PASS " if cond else "FAIL ") + name, "" if cond else extra)
+    if not cond:
+        FAILS.append(name)
+
+
+class SyncPool:
+    """Runs jobs immediately (deterministic tests); same interface as ThreadPoolExecutor."""
+    def submit(self, fn, *a, **k):
+        f = Future()
+        try:
+            f.set_result(fn(*a, **k))
+        except Exception as e:
+            f.set_exception(e)
+        return f
+    def shutdown(self, wait=True):
+        pass
+
+
+class FakePhone:
+    def __init__(self, answers=None, commands=None):
+        self.answers = list(answers or [])     # successive answers; default APPROVED
+        self.commands = list(commands or [])   # list of (after_n_requests, "STOP")
+        self.requests, self.notes = [], []
+    def request(self, title, msg, timeout_s=60, poll_s=2):
+        self.requests.append((title, msg))
+        return self.answers.pop(0) if self.answers else "APPROVED"
+    def notify(self, title, msg, priority=3, tags=None):
+        self.notes.append((title, msg, priority))
+    def poll_commands(self):
+        out = [c for n, c in self.commands if len(self.requests) >= n]
+        self.commands = [(n, c) for n, c in self.commands if len(self.requests) < n]
+        return out
+
+
+def up_market():
+    return Market(path=lambda m: 0.0 if m < 30 else 0.12 * (m - 30), vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+
+
+def live(mkt, phone, **kw):
+    kw.setdefault("max_trades", 3)
+    return run_session(mkt, at(9, 25), live=True, approver=phone, live_pool=SyncPool(), **kw)
+
+
+def orders(calls, name):
+    return [c for c in calls if c[0] == name]
+
+
+# ---------------------------------------------------------------- approved trade: entry + automatic exit
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=1)
+buys, sells = orders(calls, "order_buy_option_limit"), orders(calls, "order_sell_option_limit")
+approval_lines = [l for l in lines if " APPROVAL " in l]
+ok("live: the first entry is sent to the phone before any order", phone.requests and approval_lines
+   and lines.index(approval_lines[0]) < min([i for i, l in enumerate(lines) if "ENTRY (LIVE)" in l] or [10**9]), approval_lines[:1])
+title, msg = phone.requests[0]
+ok("live: the phone prompt shows contract, limit, max cost and the automatic exit plan",
+   "BUY 1 2026-12-09 $" in msg and "limit $" in msg and "max cost $" in msg and "Parabolic Climax" in msg and "min" in msg, msg)
+ok("live: approved -> exactly one buy, at the approved limit", len(buys) == 1
+   and f"limit ${buys[0][1]:.2f}" in msg and buys[0][2] == 1, (buys, msg))
+ok("live: the position is closed automatically by a sell (no tap needed for exits)", len(sells) >= 1
+   and any("EXIT (LIVE)" in l for l in lines) and summ["trades_closed"] == 1, (sells, [l for l in lines if "EXIT" in l]))
+ok("live: daily trade limit 1 -> no second approval request", len(phone.requests) == 1
+   and any("daily trade limit 1 reached" in l for l in lines), len(phone.requests))
+ok("live: phone gets started / bought / sold notifications", [n[0][:4] for n in phone.notes][:1] == ["Live"]
+   and any("bought" in n[0] for n in phone.notes) and any("sold" in n[0] for n in phone.notes), phone.notes)
+
+# ---------------------------------------------------------------- rejected / timeout -> nothing sent
+phone = FakePhone(answers=["REJECTED", "TIMEOUT", "REJECTED", "TIMEOUT", "REJECTED", "TIMEOUT"] * 20)
+summ, lines, calls = live(up_market(), phone)
+ok("live: rejected or unanswered prompts place NO orders", orders(calls, "order_buy_option_limit") == [] and phone.requests, calls[:3])
+req_times = [l[:8] for l in lines if " APPROVAL " in l]
+from datetime import datetime as _dt
+gaps = [(_dt.strptime(b, "%H:%M:%S") - _dt.strptime(a, "%H:%M:%S")).total_seconds() for a, b in zip(req_times, req_times[1:])]
+ok("live: after a reject the phone is not re-prompted for 5 min (action held, lock re-armed)",
+   all(g >= 300 for g in gaps), list(zip(req_times, [0] + gaps))[:6])
+
+# ---------------------------------------------------------------- price moved after approval
+real_quote = ex.get_option_quote
+bump = {"n": 0}
+def quote_jumps(oid):
+    q = real_quote(oid)
+    bump["n"] += 1
+    return {"bid": q["bid"], "ask": q["ask"] + (0.50 if bump["n"] % 2 == 0 else 0.0)}  # every re-check is $0.50 higher
+ex.get_option_quote = quote_jumps
+try:
+    phone = FakePhone()
+    summ, lines, calls = live(up_market(), phone, max_trades=1)
+finally:
+    ex.get_option_quote = real_quote
+ok("live: ask moved above the approved limit -> not sent", orders(calls, "order_buy_option_limit") == []
+   and any("above approved limit" in l for l in lines), [l for l in lines if "NO ENTRY" in l][:2])
+
+# ---------------------------------------------------------------- entry not filled -> cancelled, no exit orders
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=1, fills=[0])
+ok("live: unfilled entry is cancelled, and no sell follows it (next order is a fresh buy)",
+   [c[0] for c in calls[:3]] == ["order_buy_option_limit", "cancel_option_order", "order_buy_option_limit"]
+   and any("not filled, cancelled" in l for l in lines), [c for c in calls][:4])
+
+# ---------------------------------------------------------------- exit never fills -> loud alert, entries stop
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=3, fills=[1] + [0] * 400)
+ok("live: exit that cannot fill -> STILL OPEN alert on the phone, retries, no new entries",
+   any("POSITION STILL OPEN" in n[0] for n in phone.notes) and any("STILL OPEN" in l for l in lines)
+   and len(orders(calls, "order_buy_option_limit")) == 1 and len(orders(calls, "order_sell_option_limit")) > 6,
+   (len(orders(calls, "order_sell_option_limit")), [n[0] for n in phone.notes]))
+
+# ---------------------------------------------------------------- STOP from the phone flattens and halts
+phone = FakePhone(commands=[(1, "STOP")])
+summ, lines, calls = live(up_market(), phone)
+ok("live: STOP from the phone -> no further approvals", any(" STOP " in l and "STOP from phone" in l for l in lines)
+   and len(phone.requests) == 1, ([l for l in lines if "STOP" in l][:3], len(phone.requests)))
+stop_t = next(l[:8] for l in lines if "STOP from phone" in l)
+exit_l = next(l for l in lines if "EXIT (LIVE)" in l)
+ok("live: an order that fills after STOP is closed immediately (not held to its time limit)",
+   "STOP |" in exit_l and exit_l[:5] == stop_t[:5] and summ["trades_closed"] == 1, (stop_t, exit_l))
+
+# ---------------------------------------------------------------- daily loss limit
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=10, max_daily_loss=5)
+ok("live: estimated loss past --max-daily-loss stops new entries", any("daily loss limit $5 reached" in l for l in lines)
+   or all(t.get("pnl", 0) >= 0 for t in summ.get("trades", [])), [l for l in lines if "loss" in l][:2])
+
+# ---------------------------------------------------------------- buying power
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, buying_power="10.00")
+ok("live: cost above buying power -> not prompted, not sent", phone.requests == []
+   and orders(calls, "order_buy_option_limit") == [] and any("exceeds buying power" in l for l in lines))
+
+# ---------------------------------------------------------------- paper mode still never orders
+summ, lines, calls = run_session(up_market(), at(9, 25))
+ok("paper: still places no orders", calls == [] and summ["trades_closed"] >= 1)
+
+# ---------------------------------------------------------------- PhoneApprover protocol (fake ntfy server)
+class FakeNtfy:
+    def __init__(self):
+        self.t, self.published, self.replies = 1000.0, [], []
+    def http(self, method, url, body=None, headers=None, timeout=15):
+        if method == "POST":
+            self.published.append(json.loads(body))
+            return b"{}"
+        since = int(url.split("since=")[1])
+        return "\n".join(json.dumps({"event": "message", "time": int(tm), "message": m})
+                         for tm, m in self.replies if tm >= since).encode()
+    def sleep(self, s):
+        self.t += s
+        for hook in list(self.hooks):
+            hook(self)
+    hooks = []
+
+srv = FakeNtfy()
+pa = phone_approval.PhoneApprover("tt-a", "tt-a-reply", "https://ntfy.example", None, http=srv.http,
+                                  clock=lambda: srv.t, sleep=srv.sleep)
+def tap(word, wrong=False):
+    def hook(s):
+        code = s.published[-1]["actions"][0]["body"].split()[1]
+        s.replies.append((s.t, f"{word} {'deadbeef' if wrong else code}"))
+        s.hooks.clear()
+    srv.hooks.append(hook)
+
+srv.replies.append((999.0, "APPROVE 12345678"))          # stale message from before the request
+tap("APPROVE", wrong=True)                                # wrong code
+r1 = pa.request("t", "m", timeout_s=10)
+ok("phone: stale or wrong-code replies never approve (-> TIMEOUT)", r1 == "TIMEOUT", r1)
+tap("APPROVE")
+ok("phone: Approve with the current code -> APPROVED", pa.request("t", "m", timeout_s=10) == "APPROVED")
+tap("REJECT")
+ok("phone: Reject -> REJECTED", pa.request("t", "m", timeout_s=10) == "REJECTED")
+p = srv.published[-1]
+ok("phone: notification has Approve/Reject buttons posting to the reply topic",
+   [a["label"] for a in p["actions"]] == ["Approve", "Reject"] and all(a["url"] == "https://ntfy.example/tt-a-reply" for a in p["actions"])
+   and p["topic"] == "tt-a" and p["priority"] == 5)
+srv.replies.append((srv.t + 1, "stop"))
+ok("phone: STOP typed in the reply topic is picked up", "STOP" in pa.poll_commands())
+ok("phone: topic names are unique and private-length", len(set(phone_approval.new_topic_names()[0] for _ in range(20))) == 20
+   and len(phone_approval.new_topic_names()[0]) >= 15)
+try:
+    phone_approval.PhoneApprover("same", "same"); same_ok = False
+except ValueError:
+    same_ok = True
+ok("phone: reply topic must differ from the notification topic", same_ok)
+
+TOTAL = 23
+print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
+sys.exit(1 if FAILS else 0)
