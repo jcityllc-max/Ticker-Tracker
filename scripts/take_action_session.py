@@ -23,7 +23,11 @@ Per ticker, every poll:
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
  5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
- 6. Exits (user's rule): exits are NOT instant. A trade exits when spot reaches the
+ 6. Orders (user's rules): buy only at the midpoint of bid/ask; strike nearest spot + $5 (calls)
+    or spot - $5 (puts), capped at 2% of spot. At the Parabolic Climax, sell at midpoint + 10% of
+    the midpoint-to-ask spread for up to 60 s, then at the midpoint (then stepped down so it closes).
+    Stop-loss / time-limit / STOP exits sell from the bid down so they fill.
+ 7. Exits (user's rule): exits are NOT instant. A trade exits when spot reaches the
     Parabolic Climax take-profit, when the option's bid falls STOP_LOSS_PCT (30%) below the entry
     price (stop loss), or when its time limit runs out, set by the ENTRY time:
     09:30-12:00 -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast from the engine
@@ -47,6 +51,8 @@ ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 ENTRY_END = dtime(15, 45)   # "Now - 3:45 PM (Same-Day Window)"
 ABANDON = dtime(15, 55)     # "At 3:55 PM Close Flip" (0DTE safety close)
 STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
+STRIKE_OFFSET = 5.0         # calls: strike nearest spot + $5, puts: spot - $5 (user's rule) ...
+STRIKE_OFFSET_MAX_PCT = 0.02  # ... but never more than 2% of the stock price away
 # Max hold when the Parabolic Climax is not reached, by entry time (user's rule):
 HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
                  (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
@@ -68,6 +74,12 @@ def max_hold_seconds(entry_at: datetime) -> int:
         if entry_at.time() < before:
             return seconds
     return HOLD_SCHEDULE[-1][1]
+
+
+def target_strike(spot: float, side: str) -> float:
+    """Strike to buy: spot + $5 for calls, spot - $5 for puts, capped at 2% of spot."""
+    offset = min(STRIKE_OFFSET, STRIKE_OFFSET_MAX_PCT * spot)
+    return spot + offset if side == "call" else spot - offset
 
 
 def plain(md: str) -> str:
@@ -181,26 +193,28 @@ def clear_locks(st: dict, side: str | None = None) -> None:
 def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datetime,
                qty: int, nearest: bool, say) -> dict | None:
     try:
-        opt = ex.find_0dte_atm_option(sym, side, spot, nearest=nearest)
+        opt = ex.find_0dte_atm_option(sym, side, spot, nearest=nearest, target_strike=target_strike(spot, side))
     except Exception as e:
         say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no usable contract: {e}")
         return None
     tp = row["call_tp"] if side == "call" else row["put_tp"]
     contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
-             "entry_spot": spot, "entry_at": now, "entry_fill": opt["ask"],
-             "entry_limit": round(opt["ask"] + 0.02, 2), "tp": tp, "max_hold": max_hold_seconds(now),
-             "state": "HOLDING", "fails": 0}
-    say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {qty} {contract} | bid {opt['bid']:.2f} / "
-        f"ask {opt['ask']:.2f} | exit at Parabolic Climax {tp:.2f} or after {trade['max_hold'] // 60} min | "
-        f"cost ${opt['ask'] * 100 * qty:,.2f} | live mode would ask for your confirmation first",
-        contract=contract, bid=opt["bid"], ask=opt["ask"], tp=tp)
+             "entry_spot": spot, "entry_at": now, "entry_fill": opt["mid"],
+             "entry_limit": opt["mid"], "tp": tp, "max_hold": max_hold_seconds(now),
+             "state": "HOLDING", "fails": 0, "qty": qty}
+    say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {qty} {contract} at midpoint {opt['mid']:.2f} "
+        f"(bid {opt['bid']:.2f} / ask {opt['ask']:.2f}) | exit at Parabolic Climax {tp:.2f} or after "
+        f"{trade['max_hold'] // 60} min | cost ${opt['mid'] * 100 * qty:,.2f} | assumes the midpoint fills; "
+        f"live mode would ask for your confirmation first",
+        contract=contract, bid=opt["bid"], ask=opt["ask"], mid=opt["mid"], tp=tp)
     return trade
 
 
-def _sim_exit(trade: dict, reason: str, spot: float, now: datetime, qty: int, say) -> bool:
+def _sim_exit(trade: dict, reason: str, spot: float, now: datetime, qty: int, say,
+              price: float | None = None) -> bool:
     try:
-        bid = ex.get_option_quote(trade["opt"]["id"])["bid"]
+        bid = price if price is not None else ex.get_option_quote(trade["opt"]["id"])["bid"]
     except Exception as e:
         trade["fails"] += 1
         if trade["fails"] < EXIT_QUOTE_RETRIES:
@@ -212,9 +226,9 @@ def _sim_exit(trade: dict, reason: str, spot: float, now: datetime, qty: int, sa
     pnl = (bid - trade["entry_fill"]) * 100 * qty
     pct = (bid / trade["entry_fill"] - 1) * 100 if trade["entry_fill"] else 0.0
     trade.update(state="CLOSED", exit_reason=reason, exit_spot=spot, exit_fill=bid,
-                 exit_limit=max(0.01, round(bid - 0.02, 2)), held_s=held, pnl=pnl)
+                 exit_limit=bid if price is not None else max(0.01, round(bid - 0.02, 2)), held_s=held, pnl=pnl)
     say(trade["ticker"], "EXIT (SIM)", f"{reason} | spot {spot:.2f} after {held // 60}:{held % 60:02d} -> would SELL "
-        f"{qty} {trade['contract']} at bid {bid:.2f} (bought {trade['entry_fill']:.2f}) | "
+        f"{qty} {trade['contract']} at {'limit' if price is not None else 'bid'} {bid:.2f} (bought {trade['entry_fill']:.2f}) | "
         f"P&L {pnl:+,.2f} ({pct:+.0f}%)", reason=reason, pnl=round(pnl, 2))
     return True
 
@@ -282,6 +296,9 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         return
 
     # exits: Parabolic Climax, or the entry-time hold limit. Exit Fast is commentary only.
+    if pos and pos.get("working"):  # paper climax sell order resting (up to 60 s)
+        broker.work(sym, st, pos, spot, now)
+        return
     if pos:
         reason = None
         stop_pct = getattr(broker, "stop_loss_pct", STOP_LOSS_PCT)
@@ -375,7 +392,37 @@ class PaperBroker:
             _on_entered(st, trade, sig, side, now)
 
     def exit(self, sym, st, pos, reason, spot, now) -> None:
+        if reason == "PARABOLIC_CLIMAX_TP":
+            try:
+                q = ex.get_option_quote(pos["opt"]["id"])
+            except Exception as e:
+                self.say(sym, "DATA", f"climax: no option quote ({e}); retrying")
+                return
+            limit = ex.climax_sell_price(q["bid"], q["ask"])
+            pos["working"] = {"limit": limit, "until": now + timedelta(seconds=ex.CLIMAX_WAIT_S), "spot": spot}
+            self.say(sym, "CLIMAX SELL", f"Parabolic Climax {pos['tp']:.2f} reached (spot {spot:.2f}): sell limit "
+                     f"{limit:.2f} = midpoint {(q['bid'] + q['ask']) / 2:.2f} + 10% of spread to ask {q['ask']:.2f}; "
+                     f"up to {ex.CLIMAX_WAIT_S}s, then midpoint")
+            return
         if _sim_exit(pos, reason, spot, now, self.qty, self.say):
+            st["position"] = None
+
+    def work(self, sym, st, pos, spot, now) -> None:
+        """Simulated resting climax order: fills if the bid reaches the limit, else at the midpoint after 60 s."""
+        w = pos["working"]
+        try:
+            q = ex.get_option_quote(pos["opt"]["id"])
+        except Exception:
+            q = None
+        if q and q["bid"] >= w["limit"]:
+            price, reason = w["limit"], "PARABOLIC_CLIMAX_TP"
+        elif now >= w["until"]:
+            if not q:
+                return
+            price, reason = round((q["bid"] + q["ask"]) / 2, 2), "PARABOLIC_CLIMAX_TP_MID"
+        else:
+            return
+        if _sim_exit(pos, reason, spot, now, self.qty, self.say, price=price):
             st["position"] = None
 
     def poll(self, states: dict) -> None:
@@ -429,12 +476,13 @@ class LiveBroker:
     # ---- entry: stage, ask the phone, then send (in a worker thread)
     def enter(self, sym, st, side, sig, row, spot, now) -> None:
         try:
-            opt = ex.find_0dte_atm_option(sym, side, spot, nearest=self.nearest)
+            opt = ex.find_0dte_atm_option(sym, side, spot, nearest=self.nearest,
+                                          target_strike=target_strike(spot, side))
         except Exception as e:
             self.say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no usable contract: {e}")
             _on_skipped(st, sig, side, now)
             return
-        limit = round(opt["ask"] + 0.02, 2)
+        limit = opt["mid"]  # user's rule: fill only at the midpoint
         cost = limit * 100 * self.qty
         try:
             bp = ex._price(ex.rh.profiles.load_account_profile().get("buying_power"))
@@ -448,7 +496,8 @@ class LiveBroker:
         max_hold = max_hold_seconds(now)
         contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
         title = f"{sym} {sig.replace('_', ' ')}: approve live order?"
-        msg = (f"BUY {self.qty} {contract} at limit ${limit:.2f} (ask {opt['ask']:.2f}), max cost ${cost:,.2f}.\n"
+        msg = (f"BUY {self.qty} {contract} at limit ${limit:.2f} (midpoint of bid {opt['bid']:.2f} / ask "
+               f"{opt['ask']:.2f}), max cost ${cost:,.2f}.\n"
                f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f}, stop loss at option bid "
                f"{limit * (1 - getattr(self, 'stop_loss_pct', STOP_LOSS_PCT)):.2f} (-{int(round(getattr(self, 'stop_loss_pct', STOP_LOSS_PCT) * 100))}%), "
                f"or after {max_hold // 60} min.\n"
@@ -470,10 +519,7 @@ class LiveBroker:
             return {"status": "STOPPED"}
         if not ex.market_open(now) or now.time() >= ENTRY_END or in_anchor_block(now):
             return {"status": "OUTSIDE_ENTRY_WINDOW"}
-        quote = ex.get_option_quote(ctx["opt"]["id"])
-        if quote["ask"] > ctx["limit"]:
-            return {"status": "PRICE_MOVED", "ask": quote["ask"]}
-        opt = ctx["opt"]
+        opt = ctx["opt"]  # always the approved midpoint limit: never pays more than you approved
         order = ex.rh.orders.order_buy_option_limit(
             positionEffect="open", creditOrDebit="debit", price=ctx["limit"], symbol=sym,
             quantity=self.qty, expirationDate=opt["expiration"], strike=opt["strike"],
@@ -488,10 +534,15 @@ class LiveBroker:
     # ---- exit: automatic, re-priced until filled (in a worker thread)
     def exit(self, sym, st, pos, reason, spot, now) -> None:
         st["pending"] = "exit"
-        self.futures[sym] = ("exit", self.pool.submit(self._exit_job, pos), {"reason": reason, "spot": spot})
+        self.futures[sym] = ("exit", self.pool.submit(self._exit_job, pos, reason), {"reason": reason, "spot": spot})
 
-    def _exit_job(self, pos: dict) -> dict:
+    def work(self, sym, st, pos, spot, now) -> None:
+        pass  # live climax orders are worked inside the exit job
+
+    def _exit_job(self, pos: dict, reason: str = "") -> dict:
         o = pos["opt"]
+        if reason == "PARABOLIC_CLIMAX_TP":  # midpoint + 10% of spread for 60 s, then midpoint
+            return ex.sell_to_close_climax(pos["ticker"], o["id"], o["expiration"], o["strike"], o["type"], pos["qty"])
         return ex.sell_to_close_with_retries(pos["ticker"], o["id"], o["expiration"], o["strike"], o["type"],
                                              pos["qty"], first_offset=0.02)
 
@@ -553,7 +604,8 @@ class LiveBroker:
             self._alert_open(sym, pos, f"exit error: {res.get('error')}")
             return
         sold, remaining = res["sold"], res["remaining"]
-        pnl = (res["last_limit"] - pos["entry_limit"]) * 100 * sold if sold else 0.0
+        sold_at = res.get("avg_limit") or res["last_limit"]
+        pnl = (sold_at - pos["entry_limit"]) * 100 * sold if sold else 0.0
         self.realized += pnl
         if remaining:
             pos["qty"] = remaining
@@ -561,10 +613,10 @@ class LiveBroker:
             self._alert_open(sym, pos, f"{remaining} contract(s) still open after exit attempts")
             return
         held = int((now - pos["entry_at"]).total_seconds())
-        pos.update(state="CLOSED", exit_reason=ctx["reason"], exit_spot=ctx["spot"], exit_fill=res["last_limit"],
-                   exit_limit=res["last_limit"], held_s=held, pnl=pnl, exit_order_ids=res["order_ids"])
+        pos.update(state="CLOSED", exit_reason=ctx["reason"], exit_spot=ctx["spot"], exit_fill=sold_at,
+                   exit_limit=sold_at, held_s=held, pnl=pnl, exit_order_ids=res["order_ids"])
         st["position"] = None
-        self.say(sym, "EXIT (LIVE)", f"{ctx['reason']} | SOLD {sold} {pos['contract']} at >= ${res['last_limit']:.2f} "
+        self.say(sym, "EXIT (LIVE)", f"{ctx['reason']} | SOLD {sold} {pos['contract']} at avg >= ${sold_at:.2f} "
                  f"after {held // 60}:{held % 60:02d} | est. P&L {pnl:+,.2f} | day {self.realized:+,.2f}")
         self._phone(f"{sym}: sold {pos['contract']}", f"{ctx['reason']}, est. P&L {pnl:+,.2f} (day {self.realized:+,.2f})",
                     tags=["moneybag"])

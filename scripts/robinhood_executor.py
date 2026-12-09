@@ -154,8 +154,10 @@ def option_market_data_batch(instrument_urls: list[str], chunk: int = 40) -> lis
     return out
 
 
-def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bool = False) -> dict:
-    """At-the-money contract expiring today. nearest=True: use the earliest expiration on/after today.
+def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bool = False,
+                         target_strike: float | None = None) -> dict:
+    """Contract expiring today whose strike is nearest `target_strike` (default: spot, i.e. ATM).
+    nearest=True: use the earliest expiration on/after today.
 
     Lists the instruments once and quotes only the chosen contract (not the whole chain)."""
     expiration = nearest_expiration(ticker) if nearest else _now().strftime("%Y-%m-%d")
@@ -164,13 +166,15 @@ def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bo
         what = "nearest-expiry" if nearest else "0DTE"
         raise RuntimeError(f"No {what} {option_type} contracts found for {ticker} on {expiration}")
 
-    closest = min(chains, key=lambda c: abs(float(c["strike_price"]) - spot))
+    target = spot if target_strike is None else target_strike
+    closest = min(chains, key=lambda c: abs(float(c["strike_price"]) - target))
     quote = get_option_quote(closest["id"])
     return {
         "id": closest["id"],
         "strike": float(closest["strike_price"]),
         "expiration": expiration,
         "type": option_type.lower(),
+        "mid": round((quote["bid"] + quote["ask"]) / 2, 2),
         **quote,
     }
 
@@ -213,9 +217,10 @@ def sell_to_close_with_retries(symbol: str, option_id: str, expiration: str, str
                                option_type: str, qty: int, first_offset: float) -> dict:
     """Sell `qty` contracts to close, re-pricing lower on each unfilled attempt.
 
-    Returns {"sold": int, "remaining": int, "order_ids": [...], "last_limit": float}.
+    Returns {"sold", "remaining", "order_ids", "last_limit", "avg_limit"} (avg_limit: average limit
+    price of the contracts sold, a floor on the real average fill).
     """
-    remaining, sold, order_ids, limit = qty, 0, [], 0.0
+    remaining, sold, order_ids, limit, proceeds = qty, 0, [], 0.0, 0.0
     for attempt in range(EXIT_MAX_ATTEMPTS):
         if remaining <= 0:
             break
@@ -242,8 +247,65 @@ def sell_to_close_with_retries(symbol: str, option_id: str, expiration: str, str
         filled = _filled_qty(info)
         sold += filled
         remaining -= filled
+        proceeds += filled * limit
         _log(f"{symbol} exit attempt {attempt + 1} @ ${limit:.2f}: filled {filled}, remaining {remaining}")
-    return {"sold": sold, "remaining": remaining, "order_ids": order_ids, "last_limit": limit}
+    return {"sold": sold, "remaining": remaining, "order_ids": order_ids, "last_limit": limit,
+            "avg_limit": round(proceeds / sold, 4) if sold else 0.0}
+
+
+CLIMAX_PREMIUM = 0.10     # sell at midpoint + 10% of the midpoint-to-ask spread
+CLIMAX_WAIT_S = 60        # ...for up to 60 s, then at the midpoint
+
+
+def climax_sell_price(bid: float, ask: float, premium: float = CLIMAX_PREMIUM) -> float:
+    mid = (bid + ask) / 2
+    return round(mid + premium * (ask - mid), 2)
+
+
+def sell_to_close_climax(symbol: str, option_id: str, expiration: str, strike: float,
+                         option_type: str, qty: int, wait_s: float | None = None) -> dict:
+    """Parabolic Climax exit (user's rule): limit at midpoint + 10% of the midpoint-to-ask spread,
+    held up to `wait_s`; anything unfilled is re-offered at the midpoint; anything still unfilled
+    falls back to sell_to_close_with_retries so the position is never left open."""
+    wait_s = CLIMAX_WAIT_S if wait_s is None else wait_s
+    remaining, sold, order_ids, proceeds, limit = qty, 0, [], 0.0, 0.0
+    for stage in ("premium", "mid"):
+        if remaining <= 0:
+            break
+        try:
+            q = get_option_quote(option_id)
+        except RuntimeError as e:
+            _log(f"{symbol} climax exit: no quote ({e}); falling back")
+            break
+        limit = climax_sell_price(q["bid"], q["ask"]) if stage == "premium" else round((q["bid"] + q["ask"]) / 2, 2)
+        order = rh.orders.order_sell_option_limit(
+            positionEffect="close", creditOrDebit="credit", price=limit, symbol=symbol,
+            quantity=remaining, expirationDate=expiration, strike=strike,
+            optionType=option_type, timeInForce="gfd",
+        )
+        try:
+            oid = _check_submitted(order, "Exit")
+        except RuntimeError as e:
+            _log(f"{symbol} climax exit ({stage}) rejected: {e}")
+            continue
+        order_ids.append(oid)
+        info = wait_for_order(oid, wait_s if stage == "premium" else EXIT_FILL_TIMEOUT_S)
+        if info.get("state") != "filled":
+            info = cancel_and_settle(oid)
+        filled = _filled_qty(info)
+        sold += filled
+        remaining -= filled
+        proceeds += filled * limit
+        _log(f"{symbol} climax exit ({stage}) @ ${limit:.2f}: filled {filled}, remaining {remaining}")
+    if remaining > 0:
+        rest = sell_to_close_with_retries(symbol, option_id, expiration, strike, option_type, remaining, 0.02)
+        sold += rest["sold"]
+        remaining = rest["remaining"]
+        order_ids += rest["order_ids"]
+        proceeds += rest["sold"] * rest["avg_limit"]
+        limit = rest["last_limit"]
+    return {"sold": sold, "remaining": remaining, "order_ids": order_ids, "last_limit": limit,
+            "avg_limit": round(proceeds / sold, 4) if sold else 0.0}
 
 
 # ---------------------------------------------------------------- tools

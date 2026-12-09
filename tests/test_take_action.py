@@ -175,6 +175,48 @@ ok("stop loss: --stop-loss-pct 50 waits for a 50% drop instead",
    not any("STOP_LOSS_30PCT" in l for l in lines50) and (not sl50 or bought_sold(sl50[0])[1] <= round(bought_sold(sl50[0])[0] * 0.5, 2)),
    sl50[:1])
 
-TOTAL = 34
+from datetime import timedelta as _td
+# ---------------------------------------------------------------- order prices and strike (user's rules)
+ok("strike: TSLA 400 call -> spot + $5, put -> spot - $5",
+   tas.target_strike(400, "call") == 405 and tas.target_strike(400, "put") == 395)
+ok("strike: SOXL-like 30.00 -> capped at 2% (30.60 / 29.40)",
+   abs(tas.target_strike(30, "call") - 30.6) < 1e-9 and abs(tas.target_strike(30, "put") - 29.4) < 1e-9)
+ok("climax sell price: midpoint + 10% of the midpoint-to-ask spread", ex.climax_sell_price(2.00, 2.40) == 2.22)
+
+steep = Market(path=lambda m: 0.0 if m < 30 else 0.4 * (m - 30), vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+summ, lines, calls = run_session(steep, at(9, 25))
+ent = ev(lines, "ENTRY (SIM)")
+def mid_ok(l):
+    m = float(l.split("at midpoint ")[1].split(" ")[0]); b = float(l.split("(bid ")[1].split(" ")[0])
+    a = float(l.split("/ ask ")[1].split(")")[0]); return m == round((b + a) / 2, 2)
+ok("paper: every entry is priced at the bid/ask midpoint", ent and all(mid_ok(l) for l in ent), ent[:1])
+csell = [i for i, l in enumerate(lines) if " CLIMAX SELL " in l]
+ok("paper: Parabolic Climax places a sell at midpoint + 10% (CLIMAX SELL), then exits at that limit",
+   csell and "+ 10% of spread" in lines[csell[0]]
+   and any("PARABOLIC_CLIMAX_TP" in l and " at limit " in l for l in lines[csell[0]:]) and calls == [], lines[csell[0]] if csell else ent[:2])
+
+# working climax order: bid never reaches the limit -> closes at the midpoint after 60 s
+said2 = []
+pb = tas.PaperBroker(qty=1, nearest=False, say=lambda *a, **k: said2.append(a))
+real_q = ex.get_option_quote
+ex.get_option_quote = lambda oid: {"bid": 2.00, "ask": 2.40}
+try:
+    t0 = at(10, 0)
+    pos = {"ticker": "TSLA", "contract": "C", "opt": {"id": "x"}, "entry_at": t0, "entry_fill": 1.50,
+           "tp": 410.0, "fails": 0, "state": "HOLDING"}
+    st3 = {"position": pos}
+    pb.exit("TSLA", st3, pos, "PARABOLIC_CLIMAX_TP", 410.0, t0)
+    held_open = st3["position"] is pos and pos["working"]["limit"] == 2.22
+
+    pb.work("TSLA", st3, pos, 410.0, t0 + _td(seconds=30))
+    still = st3["position"] is pos
+    pb.work("TSLA", st3, pos, 410.0, t0 + _td(seconds=60))
+finally:
+    ex.get_option_quote = real_q
+ok("paper climax: limit 2.22 rests 60 s without a fill, then closes at the midpoint 2.20",
+   held_open and still and st3["position"] is None and pos["exit_fill"] == 2.20
+   and pos["exit_reason"] == "PARABOLIC_CLIMAX_TP_MID", (pos.get("working"), pos.get("exit_fill"), said2))
+
+TOTAL = 39
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

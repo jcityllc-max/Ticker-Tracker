@@ -40,8 +40,8 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `33/33 passed`, `34/34 passed` and
-`25/25 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+Run all three test scripts after any change; they must print `33/33 passed`, `39/39 passed` and
+`28/28 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -54,7 +54,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   one-time code; no answer within `--approval-timeout` = skipped; Reject / timeout re-arms the
   lock and holds the action 5 min (no re-prompting). Approving an entry also approves its
   automatic exit (an exit that waits for a tap could strand a position). Never weaken this.
-- Live Take Action safety: re-quote after approval and never pay above the approved limit;
+- Live Take Action safety: the buy is always placed at the approved limit, never higher;
   entry window re-checked after approval; buying power checked before prompting; limits
   `--max-trades-day` (default 3) and `--max-daily-loss` (default $100, estimated from limit
   prices); STOP typed into the reply topic or Ctrl+C stops entries and closes positions this
@@ -109,6 +109,15 @@ days and take several minutes; run them in the background. Add a test to the fak
   a little past 30%); else at a time limit set by the ENTRY time (`HOLD_SCHEDULE`): 09:30-12:00
   -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast is commentary only and never
   closes a trade. 15:55 is a 0DTE safety close.
+- Take Action order prices (user's rules): buy only at the bid/ask midpoint (paper assumes the
+  midpoint fills; live leaves it unfilled and cancels). Strike = listed strike nearest spot + $5
+  for calls / spot - $5 for puts, the offset capped at 2% of spot (`target_strike`,
+  `STRIKE_OFFSET`, `STRIKE_OFFSET_MAX_PCT`). At the Parabolic Climax, sell at midpoint + 10% of
+  the midpoint-to-ask spread (`climax_sell_price`) for `CLIMAX_WAIT_S` = 60 s, then at the
+  midpoint, then the normal stepped-down retries so the position always closes
+  (`sell_to_close_climax`; paper simulates the resting order in `PaperBroker.work`, reason
+  `PARABOLIC_CLIMAX_TP_MID` when it falls back to the midpoint). Stop loss, time limit, 15:55 and
+  STOP exits sell from the bid down so they fill fast. Live P&L uses the average sell limit.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

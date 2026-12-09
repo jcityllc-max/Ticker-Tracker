@@ -13,6 +13,7 @@ import phone_approval  # noqa: E402
 ex.POLL_S = 0
 ex.ENTRY_FILL_TIMEOUT_S = 0.01
 ex.EXIT_FILL_TIMEOUT_S = 0.01
+ex.CLIMAX_WAIT_S = 0.01
 FAILS = []
 def ok(name, cond, extra=""):
     print(("PASS " if cond else "FAIL ") + name, "" if cond else extra)
@@ -104,8 +105,41 @@ try:
     summ, lines, calls = live(up_market(), phone, max_trades=1)
 finally:
     ex.get_option_quote = real_quote
-ok("live: ask moved above the approved limit -> not sent", orders(calls, "order_buy_option_limit") == []
-   and any("above approved limit" in l for l in lines), [l for l in lines if "NO ENTRY" in l][:2])
+buys = orders(calls, "order_buy_option_limit")
+lim = float(phone.requests[0][1].split("at limit $")[1].split(" ")[0]) if phone.requests else -1
+ok("live: ask moving after approval never raises the price -> buy sent at the approved midpoint limit",
+   len(buys) == 1 and buys[0][1] == lim, (buys, lim))
+
+# ---------------------------------------------------------------- midpoint entry, offset strike, climax sell
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=1)
+msg = phone.requests[0][1]
+bid = float(msg.split("midpoint of bid ")[1].split(" ")[0]); ask = float(msg.split("/ ask ")[1].split(")")[0])
+lim = float(msg.split("at limit $")[1].split(" ")[0])
+ok("live: entry limit is the bid/ask midpoint", lim == round((bid + ask) / 2, 2), (bid, ask, lim))
+strike = float(msg.split("2026-12-09 $")[1].split(" ")[0])
+spot = float(msg.split("Spot ")[1].split(". ")[0])
+listed = [round(400 * (1 + k / 100)) for k in range(-10, 11)]
+ok("live: call strike is the listed strike nearest spot + $5 (2% cap)",
+   strike == min(listed, key=lambda k: abs(k - (spot + 5))) and strike > spot, (spot, strike))
+
+# climax sell, executor level: premium order unfilled -> cancelled -> midpoint order fills
+from take_action_fakes import Clock, fake_rh
+from datetime import timedelta as _td
+clk = Clock(at(10, 0)); real_rh = ex.rh
+rh2, calls2 = fake_rh(up_market(), clk, fills=[0, 1])
+ex.rh = rh2
+try:
+    q = ex.get_option_quote("call100")
+    res = ex.sell_to_close_climax("TSLA", "call100", "2026-12-09", 100.0, "call", 1)
+finally:
+    ex.rh = real_rh
+sells = orders(calls2, "order_sell_option_limit")
+mid = round((q["bid"] + q["ask"]) / 2, 2)
+ok("climax sell: first at midpoint + 10% of spread to ask, then at the midpoint after the wait",
+   [s_[1] for s_ in sells] == [ex.climax_sell_price(q["bid"], q["ask"]), mid] and res["sold"] == 1
+   and res["remaining"] == 0 and res["avg_limit"] == mid and ("cancel_option_order", "o0", None) in calls2, (sells, res, q))
+ok("climax sell price: bid 1.00 / ask 1.20 -> 1.11", ex.climax_sell_price(1.00, 1.20) == 1.11)
 
 # ---------------------------------------------------------------- entry not filled -> cancelled, no exit orders
 phone = FakePhone()
@@ -212,6 +246,6 @@ ok("live: option falling 30% -> automatic sell with reason STOP_LOSS_30PCT",
    any("EXIT (LIVE)" in l and "STOP_LOSS_30PCT" in l for l in lines) and len(orders(calls, "order_sell_option_limit")) >= 1,
    [l for l in lines if "EXIT" in l or "STOP LOSS" in l][:3])
 
-TOTAL = 25
+TOTAL = 28
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
