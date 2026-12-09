@@ -40,7 +40,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `33/33 passed`, `39/39 passed` and
+Run all three test scripts after any change; they must print `36/36 passed`, `39/39 passed` and
 `28/28 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -68,7 +68,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   close vs session VWAP, EMA 9 vs 21, +DI vs -DI, volume >= 1.5x 20-bar average, TP 1.5x ATR(14),
   stop 1x ATR(14), 5-minute bars. Don't change them without being asked; propose changes instead.
 - **Never commit or print credentials.** Login comes from env vars `RH_USERNAME`, `RH_PASSWORD`,
-  `RH_TOTP_SECRET` (see `.env.example`). `.env`, `*.pickle` session files, and the generated
+  `RH_TOTP_SECRET`, which `main()` loads from the repo-root `.env` (`load_env_file`; shell values
+  win; see `.env.example`). `--setup-phone` writes `NTFY_TOPIC` / `NTFY_REPLY_TOPIC` into `.env`. `.env`, `*.pickle` session files, and the generated
   `signals/latest_commands.json` are gitignored. Ask the user to enter secrets through a secure
   form or their own environment, never in chat.
 - Keep `mcp<2`: the code imports `mcp.server.fastmcp.FastMCP`, which mcp 2.x renamed.

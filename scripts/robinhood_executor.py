@@ -22,6 +22,7 @@ commentary, writes logs/paper_<date>.jsonl, and ends with a P&L summary.
 """
 
 import argparse
+from pathlib import Path
 import json
 import os
 import sys
@@ -93,7 +94,8 @@ def ensure_login() -> None:
     password = os.getenv("RH_PASSWORD", "")
     totp_secret = os.getenv("RH_TOTP_SECRET", "")
     if not username or not password:
-        raise RuntimeError("Missing RH_USERNAME or RH_PASSWORD environment variables.")
+        raise RuntimeError(f"Missing RH_USERNAME or RH_PASSWORD: fill them in {ENV_PATH} "
+                           "(copy .env.example to .env).")
     totp = pyotp.TOTP(totp_secret).now() if totp_secret else None
     rh.login(username=username, password=password, mfa_code=totp, store_session=True)
     _LOGGED_IN = True
@@ -883,17 +885,60 @@ def run_signal_paper_session(tickers: list[str], qty: int = 1, max_hold_seconds:
 
 # ---------------------------------------------------------------- CLI
 
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"   # repo-root .env (gitignored)
+ENV_TEMPLATE = """# Private settings for Ticker-Tracker. Never share or commit this file.
+RH_USERNAME=
+RH_PASSWORD=
+RH_TOTP_SECRET=
+"""
+
+
+def load_env_file(path: Path | None = None) -> list[str]:
+    """Load KEY=VALUE lines from .env into os.environ (values already set in the shell win).
+    Returns the names loaded (never the values)."""
+    path = Path(path or ENV_PATH)
+    if not path.is_file():
+        return []
+    loaded = []
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.removeprefix("export ").strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        if key and val and key not in os.environ:
+            os.environ[key] = val
+            loaded.append(key)
+    return loaded
+
+
+def save_env_values(values: dict, path: Path | None = None) -> Path:
+    """Set KEY=VALUE lines in .env (replacing existing keys, creating the file if needed)."""
+    path = Path(path or ENV_PATH)
+    lines = path.read_text(encoding="utf-8-sig").splitlines() if path.is_file() else ENV_TEMPLATE.splitlines()
+    done = set()
+    for i, line in enumerate(lines):
+        key = line.split("=", 1)[0].removeprefix("export ").strip()
+        if key in values:
+            lines[i], _ = f"{key}={values[key]}", done.add(key)
+    lines += [f"{k}={v}" for k, v in values.items() if k not in done]
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
 def _setup_phone() -> int:
     import phone_approval
     topic, reply = phone_approval.new_topic_names()
+    env = save_env_values({"NTFY_TOPIC": topic, "NTFY_REPLY_TOPIC": reply})
     print(f"""Phone approval setup (ntfy)
 1. Install the free "ntfy" app on your phone (App Store / Google Play).
 2. In the app tap +, subscribe to topic:   {topic}
 3. Tap + again, subscribe to topic:        {reply}   (here you can type STOP to halt trading)
-4. Set these in the terminal you run the script from (keep them private; anyone who knows
-   them can see and answer your prompts):
-       export NTFY_TOPIC={topic}
-       export NTFY_REPLY_TOPIC={reply}
+4. Both names were saved in {env} (keep them private: anyone who knows
+   them can see and answer your prompts). Running --setup-phone again makes new ones.
 5. Test it (places NO orders):  python3 scripts/robinhood_executor.py --check-live
 """)
     return 0
@@ -927,6 +972,7 @@ def _check_live() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    load_env_file()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="read-only run of the commands file; places no orders")

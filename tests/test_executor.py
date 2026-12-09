@@ -271,6 +271,32 @@ except SystemExit as e:
     guard = e.code == 2
 ok("CLI: --watch is refused without --paper", guard)
 
-TOTAL = 33
+# ---------------------------------------------------------------- .env loading
+import tempfile as _tf
+from pathlib import Path as _P
+_d = _P(_tf.mkdtemp()); _env = _d / ".env"
+_env.write_text('# comment\nRH_USERNAME=me@example.com\nexport RH_PASSWORD="p=ss word"\nRH_TOTP_SECRET=\nTT_SHELL_WINS=file\n')
+for _k in ("RH_USERNAME", "RH_PASSWORD", "RH_TOTP_SECRET"):
+    os.environ.pop(_k, None)
+os.environ["TT_SHELL_WINS"] = "shell"
+_loaded = ex.load_env_file(_env)
+ok(".env: loads values (quotes, export, '=' inside), skips blanks, shell values win",
+   os.environ.get("RH_USERNAME") == "me@example.com" and os.environ.get("RH_PASSWORD") == "p=ss word"
+   and "RH_TOTP_SECRET" not in os.environ and os.environ["TT_SHELL_WINS"] == "shell"
+   and sorted(_loaded) == ["RH_PASSWORD", "RH_USERNAME"], _loaded)
+for _k in ("RH_USERNAME", "RH_PASSWORD", "TT_SHELL_WINS"):
+    os.environ.pop(_k, None)
+ex.save_env_values({"NTFY_TOPIC": "a1", "NTFY_REPLY_TOPIC": "b2"}, _env)
+ex.save_env_values({"NTFY_TOPIC": "c3"}, _env)
+_txt = _env.read_text()
+ok(".env: setup writes NTFY topics, replaces on rerun, keeps the login lines",
+   "NTFY_TOPIC=c3" in _txt and "a1" not in _txt and "NTFY_REPLY_TOPIC=b2" in _txt
+   and 'RH_PASSWORD="p=ss word"' in _txt and _txt.count("NTFY_TOPIC=") == 1, _txt)
+_new = _d / "fresh.env"
+ex.save_env_values({"NTFY_TOPIC": "x"}, _new)
+ok(".env: created from the template when missing", _new.read_text().startswith("# Private settings")
+   and "RH_USERNAME=" in _new.read_text() and "NTFY_TOPIC=x" in _new.read_text())
+
+TOTAL = 36
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
