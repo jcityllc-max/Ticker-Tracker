@@ -44,6 +44,7 @@ from datetime import datetime, timedelta, time as dtime
 import robinhood_executor as ex
 import ta_signals as ta
 import take_action_engine as eng
+import take_action_report as report
 
 LOCK_AFTER_S = 300          # setup must hold this long before a trigger locks
 ACTION_HOLD_S = 300         # a fired entry action stays latched this long
@@ -143,12 +144,13 @@ def _group(raw: list | None) -> dict[str, list]:
 
 # ---------------------------------------------------------------- data
 
-def fetch_spots(tickers: list[str]) -> dict[str, float]:
+def fetch_spots(tickers: list[str], extended: bool = False) -> dict[str, float]:
+    """Last trade per ticker; extended=True prefers the pre-/after-market price when there is one."""
     quotes = ex.rh.stocks.get_quotes(tickers) or []
     out = {}
     for q in quotes:
         if q and q.get("symbol"):
-            p = ex._price(q.get("last_trade_price"))
+            p = (extended and ex._price(q.get("last_extended_hours_trade_price"))) or ex._price(q.get("last_trade_price"))
             if p is not None:
                 out[q["symbol"].upper()] = p
     return out
@@ -427,6 +429,30 @@ def table_line(sym: str, st: dict, now: datetime) -> str:
             f"TP {r['call_tp']:.2f}/{r['put_tp']:.2f} | {action}")
 
 
+def hold_text(now: datetime, stock: bool = False) -> str:
+    """The holding rule that applies to an entry made now (user's rules, not the engine's HOLDING_PERIODS)."""
+    if stock:
+        h = stock_hold(now)
+        if h["close_at"]:
+            return f"stock: entered after 15:30, sold at {STOCK_CLOSE:%H:%M}; stop -5%"
+        if h["min_hold"]:
+            return f"stock: {h['min_hold'] // 60}-{h['max_hold'] // 60} min (Climax after {h['min_hold'] // 60}); stop -5%"
+        return f"stock: Parabolic Climax or {h['max_hold'] // 60} min; stop -5%"
+    return f"options: Parabolic Climax or {max_hold_seconds(now) // 60} min; stop -30% on the option"
+
+
+def write_report_page(path: str, tickers: list[str], states: dict, now: datetime, mode: str,
+                      pre: dict | None = None, stock: bool = False, refresh_s: float = 300.0) -> str:
+    """Write the three-section HTML report (take_action_report.py). Never raises: a report problem
+    must not stop a trading session."""
+    text = hold_text(now, stock) if stock else f"{hold_text(now)} | {hold_text(now, True)}"
+    try:
+        return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s)))
+    except Exception as e:
+        ex._log(f"report not written: {e}")
+        return ""
+
+
 # ---------------------------------------------------------------- brokers
 
 class PaperBroker:
@@ -528,6 +554,15 @@ class StockPaperBroker(PaperBroker):
         st["position"] = None
         self.say(sym, "EXIT (SIM)", f"{reason} | after {held // 60}:{held % 60:02d} -> would SELL {pos['qty']} share(s) "
                  f"at bid {bid:.2f} (bought {pos['entry_fill']:.2f}) | P&L {pnl:+,.2f}", reason=reason, pnl=round(pnl, 2))
+
+
+class ReportBroker(PaperBroker):
+    """Report-only: the engine runs exactly as in a session, but nothing is ever entered."""
+    def entry_block(self) -> str | None:
+        return "report only (no trading)"
+
+    def enter(self, *a, **k) -> None:  # never reached: entry_block always blocks
+        raise RuntimeError("ReportBroker never enters trades")
 
 
 class LiveBroker:
@@ -832,9 +867,11 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     out=print, live: bool = False, approver=None, max_trades: int = 3,
                     max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
                     stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False,
-                    stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT) -> dict:
+                    stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT, report_path: str | None = "") -> dict:
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = ("live" if live else "paper") + ("_stock" if stock else "")
+    if report_path == "":
+        report_path = os.path.join(log_dir, "report.html")
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, f"{mode}_take_action_{ex._now():%Y-%m-%d}.jsonl")
     log_f = open(log_path, "a", encoding="utf-8")
@@ -939,6 +976,9 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                 say("-", "REPORT", f"anchor: {eng.resolve_dynamic_anchor(now)['regime']}")
                 for sym in tickers:
                     out("    " + table_line(sym, states[sym], now))
+                if report_path:
+                    write_report_page(report_path, tickers, states, now, f"{mode} session".replace("_", " "),
+                                      stock=stock, refresh_s=table_every_s)
             time.sleep(poll_s)
     except KeyboardInterrupt:
         say("-", "STOPPED", "interrupted by user")
@@ -954,6 +994,95 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         out("    " + line)
     log_f.close()
     return summary
+
+
+REPORT_START = dtime(9, 15)
+REPORT_END = dtime(17, 0)
+
+
+def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs", "report.html"),
+               every_s: float = 300.0, poll_s: float = 30.0, start: dtime = REPORT_START, end: dtime = REPORT_END,
+               days: int | None = None, out=print, open_browser: bool = True) -> str:
+    """Report only, NO orders: rewrite the HTML report every `every_s` from `start` to `end` ET on
+    weekdays, every day (until Ctrl+C, or `days` sessions). Before 9:30 it shows prior close and the
+    pre-market price; from the open the full engine (locks and latches evaluated every `poll_s`);
+    after 16:00 the last session values with the after-hours price."""
+    tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
+    say = lambda sym, event, msg, **d: out(f"{ex._now():%H:%M:%S}  {sym:<5} {event:<12} {msg}")
+    broker = ReportBroker(1, True, say)
+    ex.ensure_login()
+    say("-", "REPORT", f"report only, NO orders | {', '.join(tickers)} | every {every_s / 60:g} min, "
+        f"{start:%H:%M}-{end:%H:%M} ET weekdays | {os.path.abspath(path)}")
+    opened, done = False, 0
+    try:
+        while days is None or done < days:
+            now = ex._now()
+            if now.weekday() >= 5 or not (start <= now.time() < end):
+                time.sleep(min(poll_s, 60))
+                continue
+            day = now.date()
+            states = {t: new_state() for t in tickers}
+            daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
+            pre: dict[str, dict] = {}
+            while True:
+                now = ex._now()
+                if now.date() != day or now.time() >= end:
+                    break
+                after = now.time() >= ex.MARKET_CLOSE
+                try:
+                    if not daily:
+                        daily = fetch_daily(tickers, now)
+                    spots = fetch_spots(tickers, extended=not ex.market_open(now))
+                    if now.time() >= ex.MARKET_OPEN and not after and now.timestamp() - bars_at >= BAR_REFRESH_S:
+                        bars, bars_at = fetch_intraday(tickers, now), now.timestamp()
+                except Exception as e:
+                    say("-", "DATA", f"market data request failed: {e}")
+                    time.sleep(poll_s)
+                    continue
+                for sym in tickers:
+                    spot = spots.get(sym)
+                    d = daily.get(sym)
+                    pre[sym] = {"spot": spot, "prior_close": d["prior_close"] if d else None,
+                                "note": "pre-market: engine starts after the 9:30 open" if now.time() < ex.MARKET_OPEN
+                                else "after the close: no session values (start the report before 16:00)" if after
+                                else "waiting for enough session bars"}
+                    if spot is None or d is None or len(bars.get(sym, [])) < MIN_BARS:
+                        continue
+                    if after:   # after the close: keep the last session values, show the after-hours price
+                        if states[sym]["row"]:
+                            states[sym]["row"]["live_spot"] = spot
+                        continue
+                    if now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
+                        chain_at[sym] = now.timestamp()
+                        try:
+                            chains[sym] = fetch_chain_greeks(sym, spot)[1]
+                        except Exception as e:
+                            chains.setdefault(sym, [])
+                            say(sym, "DATA", f"option chain unavailable: {e}")
+                    try:
+                        step(sym, states[sym], now, spot, bars[sym], d, chains.get(sym, []), broker, say)
+                    except Exception as e:
+                        say(sym, "ERROR", f"evaluation failed: {e}")
+                if now.timestamp() - last >= every_s:
+                    last = now.timestamp()
+                    if write_report_page(path, tickers, states, now, "report only (no trading)", pre,
+                                         refresh_s=every_s):
+                        say("-", "REPORT", f"updated {path}")
+                        if open_browser and not opened:
+                            opened = True
+                            try:
+                                import webbrowser
+                                webbrowser.open("file://" + os.path.abspath(path).replace(os.sep, "/"))
+                            except Exception:
+                                pass
+                time.sleep(poll_s)
+            write_report_page(path, tickers, states, ex._now(), "report only (no trading), day ended", pre,
+                              refresh_s=every_s)
+            done += 1
+            say("-", "REPORT", f"{end:%H:%M} reached; next report at {start:%H:%M} ET on the next weekday")
+    except KeyboardInterrupt:
+        say("-", "STOPPED", "interrupted by user")
+    return path
 
 
 def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,

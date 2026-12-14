@@ -8,6 +8,7 @@ Run from a terminal against a commands file:
     python3 scripts/robinhood_executor.py --setup-phone              # create the private ntfy topics for phone approvals
     python3 scripts/robinhood_executor.py --check-live               # login + account + phone round trip, NO orders
     python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on your phone
+    python3 scripts/robinhood_executor.py --report       # report page every 5 min, 9:15 AM-5 PM ET, NO orders
     python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # starter-rules paper trading (ADX/VWAP/EMA/volume), NO orders
     python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
@@ -1138,6 +1139,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="--take-action --stock: exit when the share price is this %% below entry (default 5)")
     parser.add_argument("--stock", action="store_true",
                         help="--take-action: trade SHARES on call signals instead of options (stock exit schedule)")
+    parser.add_argument("--report", action="store_true",
+                        help="report only, NO orders: three-section Take Action report as a web page, rewritten every "
+                             "--report-every minutes from 9:15 AM to 5:00 PM ET on weekdays (watchlist or --tickers)")
+    parser.add_argument("--report-every", type=float, default=5.0, help="--report: minutes between updates (default 5)")
+    parser.add_argument("--report-file", default=os.path.join("logs", "report.html"), help="--report: output page")
+    parser.add_argument("--no-browser", action="store_true", help="--report: do not open the page in a browser")
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
     parser.add_argument("--check-live", action="store_true",
                         help="log in, show the account, and test a phone approval round trip; places NO orders")
@@ -1147,6 +1154,13 @@ def main(argv: list[str] | None = None) -> int:
         return _setup_phone()
     if args.check_live:
         return _check_live()
+    if args.report:
+        if args.live or args.take_action:
+            parser.error("--report places no orders; run it on its own (paper/live sessions write logs/report.html too)")
+        import take_action_session  # needs pandas/numpy
+        take_action_session.run_report(args.tickers, path=args.report_file, every_s=args.report_every * 60,
+                                       open_browser=not args.no_browser)
+        return 0
     if args.take_action and not (args.paper or args.live):
         parser.error("--take-action needs --paper or --live")
     if args.take_action:

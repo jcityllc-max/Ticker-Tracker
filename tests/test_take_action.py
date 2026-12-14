@@ -246,7 +246,8 @@ ok("stock paper: buys shares at the ask on call signals with a 5% stop, places N
    and all("share(s) at ask" in l and "Buy Call" in l and "(-5%)" in l for l in ent), (ent[:1], calls[:2]))
 crash = Market(path=lambda m: 0.0 if m < 30 else (0.12 * (m - 30) if m < 86 else 0.12 * 56 - 25 * (m - 86)),
                vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
-summ_c, lines_c, _ = run_session(crash, at(9, 25), stock=True)
+rep_stock = os.path.join(tempfile.mkdtemp(), "report.html")
+summ_c, lines_c, _ = run_session(crash, at(9, 25), stock=True, report_path=rep_stock)
 ok("stock paper: a fast drop after entry exits at STOP_LOSS_5PCT", any("STOP_LOSS_5PCT" in l for l in ev(lines_c, "EXIT (SIM)")),
    ev(lines_c, "EXIT (SIM)")[-3:])
 def held_s(l):
@@ -261,6 +262,54 @@ summ_d, lines_d, calls_d = run_session(down, at(9, 25), stock=True)
 ok("stock paper: put signals are commentary only (no short sales, no entries)", not ev(lines_d, "ENTRY (SIM)")
    and calls_d == [] and any("call signals only" in l for l in lines_d), [l for l in lines_d if "SIGNAL" in l][:2])
 
-TOTAL = 46
+# ---------------------------------------------------------------- displayed report (--report)
+
+ok("paper/live sessions also write the report page (stock session shows the stock holding rule)",
+   os.path.exists(rep_stock) and "Live 0DTE Multi-Asset Scalp Matrix" in open(rep_stock, encoding="utf-8").read()
+   and "stock: " in open(rep_stock, encoding="utf-8").read())
+
+def run_report_sim(mkt, start, **kw):
+    clk = Clock(start)
+    real_time, real_now, real_rh, real_write = tas.time, ex._now, ex.rh, tas.report.write_report
+    rh, calls = fake_rh(mkt, clk)
+    ex.rh, ex._now, ex._LOGGED_IN = rh, clk.now, False
+    tas.time = types.SimpleNamespace(sleep=clk.sleep, time=lambda: clk.t.timestamp())
+    pages = []
+    def capture(path, page):
+        pages.append((clk.t, page))
+        return real_write(path, page)
+    tas.report.write_report = capture
+    path, lines = os.path.join(tempfile.mkdtemp(), "report.html"), []
+    try:
+        tas.run_report(["TSLA"], path=path, out=lines.append, open_browser=False, poll_s=30, **kw)
+    finally:
+        tas.time, ex._now, ex.rh, tas.report.write_report = real_time, real_now, real_rh, real_write
+    return pages, lines, calls, path
+
+pages, rlines, rcalls, rpath = run_report_sim(up, at(9, 0), days=1)
+times = [t for t, _ in pages]
+gaps = [(b - a).total_seconds() for a, b in zip(times[:-2], times[1:-1])]
+ok("report: written from 9:15 to 17:00 ET only, every 5 minutes, then stops (1 day)",
+   times and times[0] == at(9, 15) and max(times) <= at(17, 0, 30) and times[-2] >= at(16, 55)
+   and all(300 <= g <= 330 for g in gaps) and 90 <= len(pages) <= 96, (times[:2], times[-2:], len(pages)))
+ok("report: page reloads itself every 5 min and has the three sections", all(
+   'http-equiv="refresh" content="300"' in p and "1. Automated Take Action Report Summary" in p
+   and "2. Live 0DTE Multi-Asset Scalp Matrix" in p and "3. Active Trigger Execution" in p for _, p in pages))
+first = pages[0][1]
+ok("report: before 9:30 shows prior close and pre-market price, engine not yet running",
+   "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
+mid = [p for t, p in pages if at(10, 0) <= t <= at(10, 50)]
+ok("report: in session shows VWAP, triggers with climax exits, projected floor/ceiling, no invented imbalance/news",
+   mid and all("Climax exit $" in p and "VWAP" in p and "(no Robinhood feed)" in p and "Monitoring FOMC" not in p
+               for p in mid), mid[:1])
+ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
+   any("[LOCKED]" in p and "Buy Call above" in p.split("3. Active Trigger")[1] for _, p in pages))
+ok("report: report-only mode places NO orders and opens no position",
+   rcalls == [] and not any("ENTRY" in l for l in rlines) and os.path.exists(rpath))
+import take_action_report as tar
+pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
+ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
+
+TOTAL = 54
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
