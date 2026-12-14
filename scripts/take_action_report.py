@@ -146,6 +146,61 @@ def lock_status(st: dict, row: dict, now: datetime) -> str:
             f"{_e(', '.join(need) or 'a candle close')}</small>")
 
 
+def _live_locks(st: dict) -> list[dict]:
+    return [t for t in st.get("tracked", []) if t["status"] in ("ACTIVE", "CROSSED")]
+
+
+def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
+    """Algorithmic Action cell (user's rules): a locked trigger is shown with its Parabolic Climax
+    instead of Wait; an explicit reversal is stated WITHOUT a climax until the new direction locks
+    its own trigger; Wait only when there is no trigger (none yet, climax done, cleared) or after
+    an invalidation. Returns (html, row class, worth listing in section 3)."""
+    sig, spot = row["signal_code"], row["live_spot"]
+    live = _live_locks(st)
+    if sig in ("BUY_CALL", "BUY_PUT"):
+        side = "call" if sig == "BUY_CALL" else "put"
+        t = next((x for x in reversed(live) if x["side"] == side), None)
+        trig = t["price"] if t else row[f"{side}_trigger"]
+        climax = t["climax"] if t else row[f"{side}_tp"]
+        return (f"{'🟢' if side == 'call' else '🔴'} <b>Buy {side.capitalize()} {'&gt;' if side == 'call' else '&lt;'} "
+                f"{_money(trig)}</b><br>↳ Parabolic Climax <b>{_money(climax)}</b> "
+                f"{'(stated at lock, ' + format(t['candle'], '%H:%M') + ' candle)' if t else '(projected)'}", side, True)
+    if sig in ("REVERSAL_CALL", "REVERSAL_PUT"):
+        frm, to = ("Put", "Call") if sig == "REVERSAL_CALL" else ("Call", "Put")
+        return (f"🔄 <b>Reversal Detected ({frm} → {to})</b><br>↳ {to} direction not validated yet: its Parabolic "
+                f"Climax is stated once a {to.lower()} trigger locks", "exit", True)
+    if sig == "EXIT_FAST":
+        return _e(_plain(row["action_md"])), "exit", True
+    if live:
+        parts = []
+        for t in live:
+            side, up = t["side"], t["side"] == "call"
+            state = (f"trigger crossed {t['status_at']:%H:%M}; Buy needs DMX/ADX still strong"
+                     if t["status"] == "CROSSED" else f"trigger {_need(spot, t['price'], side)}")
+            parts.append(f"🔒 <b>{side.capitalize()} trigger locked {'&gt;' if up else '&lt;'} {_money(t['price'])}</b> "
+                         f"({t['candle']:%H:%M} candle)<br>↳ Parabolic Climax <b>{_money(t['climax'])}</b> (tracking) · "
+                         f"<small>{_e(state)}</small>")
+        return "<br>".join(parts), live[-1]["side"], True
+    tracked = st.get("tracked") or []
+    last = tracked[-1] if tracked else None
+    if last and last["status"] == "INVALIDATED":
+        frm = last["side"].capitalize()
+        to = "Put" if frm == "Call" else "Call"
+        return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>↳ {frm.lower()} lock "
+                f"{_money(last['price'])} invalidated<br>⏸️ <b>Wait</b>: {to.lower()} direction not validated; its "
+                f"Parabolic Climax is stated once a {to.lower()} trigger locks", "exit", True)
+    if last and last["status"] == "CLIMAX":
+        return (f"✅ <b>{last['side'].capitalize()} setup reached its Parabolic Climax {_money(last['climax'])}</b> "
+                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock", "wait", False)
+    return _e(_plain(row["action_md"])), "wait", False
+
+
+def _climax(row: dict, st: dict, side: str) -> str:
+    t = st.get(f"{side}_lock")
+    return (f"Climax exit {_money(t['climax'])} (stated at lock)" if t
+            else f"Climax exit {_money(row[side + '_tp'])} (projected)")
+
+
 def _status(st: dict, now: datetime) -> str:
     """Session state for a ticker: position held, order pending, action latched."""
     bits = []
@@ -178,11 +233,11 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='5'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
-        sig = row["signal_code"]
         status = _status(st, now)
-        action = _e(_plain(row["action_md"])) + (f"<br><b>{_e(status)}</b>" if status else "")
+        view, cls, _ = action_view(st, row, now)
+        action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
-            f"<tr class='{_side_class(sig)}'><td><b>{_e(sym)}</b></td>"
+            f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
             f"<td>{_money(row['prior_close'])}</td>"
             f"<td>{_money(row['live_spot'])} ({_pct(row['live_spot'], row['prior_close'])})</td>"
             f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}</td>"
@@ -216,12 +271,12 @@ def _section2(tickers, states, now, hold_text) -> str:
         spot, vwap = row["live_spot"], row["vwap"]
         direction = "Bullish (+DMX)" if d["dmx_score"] > 0 else "Bearish (−DMX)" if d["dmx_score"] < 0 else "Neutral"
         out.append(
-            f"<tr class='{_side_class(row['signal_code'])}'><td><b>{_e(sym)}</b></td><td>{_money(spot)}</td>"
+            f"<tr class='{action_view(st, row, now)[1]}'><td><b>{_e(sym)}</b></td><td>{_money(spot)}</td>"
             f"<td>{_money(vwap)}</td><td>{spot - vwap:+.2f} ({_pct(spot, vwap)}) "
             f"{'above' if spot >= vwap else 'below'}</td>"
             f"<td>{_e(d['adx_status'])}<br><small>{direction}</small></td><td>{lock_status(st, row, now)}</td>"
-            f"<td>{_trig(row, st, 'call')}<br><small>Climax exit {_money(row['call_tp'])}</small></td>"
-            f"<td>{_trig(row, st, 'put')}<br><small>Climax exit {_money(row['put_tp'])}</small></td>"
+            f"<td>{_trig(row, st, 'call')}<br><small>{_climax(row, st, 'call')}</small></td>"
+            f"<td>{_trig(row, st, 'put')}<br><small>{_climax(row, st, 'put')}</small></td>"
             f"<td>{_money(row['range_low'])}</td><td>{_money(row['range_high'])}</td>"
             f"<td>{_e(a['execute_window'])}<br><small>{_e(hold_text)}</small></td></tr>")
     out.append("</table>")
@@ -263,26 +318,15 @@ def _section3(tickers, states, now, hold_text) -> str:
         row = st.get("row")
         if not row:
             continue
-        sig = row["signal_code"]
+        view, cls, active = action_view(st, row, now)
         status = _status(st, now)
-        locks = [f"{s} trigger locked at {_money(st[f'{s}_lock']['price'])}"
-                 for s in ("call", "put") if st.get(f"{s}_lock")]
-        if sig not in ENTRY_SIGNALS and sig != "EXIT_FAST" and not status and not locks:
+        if not active and not status:
             continue
-        cls = _side_class(sig)
-        if cls == "call":
-            plan = (f"Buy Call above {_money(row['call_trigger'])} → Parabolic Climax exit {_money(row['call_tp'])}; "
-                    f"abandon below VWAP {_money(row['vwap'])}")
-        elif cls == "put":
-            plan = (f"Buy Put below {_money(row['put_trigger'])} → Parabolic Climax exit {_money(row['put_tp'])}; "
-                    f"abandon above VWAP {_money(row['vwap'])}")
-        else:
-            plan = _plain(row["action_md"])
-        extra = "; ".join(x for x in [status] + locks if x)
-        items.append(f"<li class='{cls}'><b>{_e(sym)}</b> (spot {_money(row['live_spot'])}): {_e(plan)}. "
-                     f"Holding: {_e(hold_text)}.{' <b>' + _e(extra) + '</b>' if extra else ''}</li>")
+        items.append(f"<li class='{cls}'><b>{_e(sym)}</b> (spot {_money(row['live_spot'])}): {view.replace('<br>', ' ')}"
+                     f"<br><small>Holding: {_e(hold_text)} · abandon: {_e(row['anchor']['abandon_rule'])}</small>"
+                     f"{'<br><b>' + _e(status) + '</b>' if status else ''}</li>")
     if not items:
-        return "<p class='muted'>No active triggers: every ticker is on Wait (trapped between its put and call triggers).</p>"
+        return "<p class='muted'>No active triggers: every ticker is on Wait (no trigger locked).</p>"
     return "<ul>" + "\n".join(items) + "</ul>"
 
 

@@ -323,7 +323,7 @@ ok("report: in session shows VWAP, triggers with climax exits, projected floor/c
    mid and all("Climax exit $" in p and "VWAP" in p and "(no Robinhood feed)" in p and "Monitoring FOMC" not in p
                for p in mid), mid[:1])
 ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
-   any("[LOCKED]" in p and "Buy Call above" in p.split("3. Active Trigger")[1] for _, p in pages))
+   any("[LOCKED]" in p and "Buy Call &gt;" in p.split("3. Active Trigger")[1] for _, p in pages))
 ok("report: setup/lock column states the locked trigger with its Parabolic Climax; tracked setups table lists each lock",
    any("CALL LOCKED &gt;" in p and "Parabolic Climax <b>$" in p for _, p in pages)
    and "Tracked setups today" in pages[-1][1] and "Parabolic Climax (stated at lock)" in pages[-1][1]
@@ -333,7 +333,7 @@ ok("report: report-only mode places NO orders and opens no position",
 late_pages, late_lines, late_calls, _ = run_report_sim(up, at(16, 30), days=1)
 lp = late_pages[0][1] if late_pages else ""
 ok("report started AFTER the close: today's candles are replayed, every column filled, the day's locks tracked",
-   late_pages and "no session values" not in lp and ("Wait" in lp or "Buy" in lp)
+   late_pages and "no session values" not in lp and any(x in lp for x in ("Wait", "Buy", "trigger locked", "Reversal Detected"))
    and "Climax exit $" in lp and "Parabolic Climax (stated at lock)" in lp and "No trigger has locked today" not in lp
    and any("CATCH-UP" in l for l in late_lines) and late_calls == [], (late_lines[:4], lp[lp.find("Tracked"):][:400]))
 mid_pages, mid_lines, _, _ = run_report_sim(up, at(13, 0), days=1)
@@ -353,9 +353,29 @@ bp, bl, bc, _ = run_report_sim(up, at(15, 50), patch=broken, days=1)
 ok("report: a news/earnings failure shows 'unavailable' and the report keeps updating",
    len(bp) >= 3 and "news unavailable" in bp[-1][1] and "earnings unavailable" in bp[-1][1] and bc == [])
 import take_action_report as tar
+av = lambda st, **r: tar.action_view(st, dict({"signal_code": "WAIT", "live_spot": 668.0, "call_trigger": 680.0,
+    "put_trigger": 664.0, "call_tp": 690.0, "put_tp": 650.0,
+    "action_md": "⏸️ **Wait** *(Delayed: Put | Trapped between Put < $664.00 and Call > $680.00)*"}, **r), at(12, 10))[0]
+lk = {"side": "put", "price": 664.64, "climax": 657.64, "candle": at(12, 5), "status": "ACTIVE", "status_at": at(12, 5),
+      "note": "", "spot": 669.25, "best": 669.25}
+v_lock = av({"tracked": [dict(lk)]})
+ok("action column: a locked trigger shows its Parabolic Climax instead of Wait",
+   "Put trigger locked &lt; $664.64" in v_lock and "Parabolic Climax <b>$657.64</b> (tracking)" in v_lock and "Wait" not in v_lock, v_lock)
+v_buy = av({"tracked": [dict(lk, status="CROSSED")]}, signal_code="BUY_PUT", live_spot=663.9)
+ok("action column: Buy Put shows the locked trigger and the climax stated at lock (not the live projection)",
+   "Buy Put &lt; $664.64" in v_buy and "$657.64" in v_buy and "stated at lock, 12:05 candle" in v_buy and "$650.00" not in v_buy, v_buy)
+v_inv = av({"tracked": [dict(lk, side="call", price=681.0, climax=692.0, status="INVALIDATED", status_at=at(12, 20))]})
+ok("action column: invalidated lock -> 'Reversal Detected (Call → Put)' + Wait, no climax until the put side locks",
+   "Reversal Detected (Call → Put)" in v_inv and "Wait" in v_inv and "$692.00" not in v_inv and "<b>$" not in v_inv, v_inv)
+v_rev = av({"tracked": []}, signal_code="REVERSAL_CALL",
+           action_md="🔄 **Reversal Detected (Put -> Call)**<br>↳ *Exhaustion Spot: **$650.00** | Tends Toward: **Call***")
+ok("action column: engine reversal is stated explicitly without a Parabolic Climax",
+   "Reversal Detected (Put → Call)" in v_rev and "$690.00" not in v_rev and "Climax <b>" not in v_rev, v_rev)
+v_wait = av({"tracked": [dict(lk, status="CLEARED", status_at=None)]})
+ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "locked" not in v_wait, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 62
+TOTAL = 67
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
