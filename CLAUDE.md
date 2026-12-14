@@ -31,6 +31,8 @@ python3 tests/test_live_take_action.py                   # offline tests for liv
 python3 scripts/robinhood_executor.py --setup-phone      # generate private ntfy topics for phone approvals
 python3 scripts/robinhood_executor.py --check-live       # login + account + phone round trip, NO orders
 python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on the phone
+python3 scripts/robinhood_executor.py --paper --take-action --stock --tickers TSLA   # STOCK mode: shares on call signals, NO orders
+python3 scripts/robinhood_executor.py --live --take-action --stock --tickers TSLA    # STOCK mode, REAL share orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading, NO orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA --nearest-expiry --max-hold 600 --max-trades 3
 python3 scripts/robinhood_executor.py --paper            # paper trading from the commands file, NO orders
@@ -40,8 +42,8 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `40/40 passed`, `39/39 passed` and
-`28/28 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+Run all three test scripts after any change; they must print `42/42 passed`, `44/44 passed` and
+`31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -60,6 +62,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   prices); STOP typed into the reply topic or Ctrl+C stops entries and closes positions this
   session opened (including an order that fills after STOP); exits that cannot fill alert the
   phone, stop new entries and keep retrying. Positions not opened by the session are never touched.
+- Live trading requires `RH_ACCOUNT_NUMBER` (the user's dedicated account) and refuses to start
+  without it; every order, buying-power and position call passes it via `_acct()`. Never route
+  orders to the default account.
 - Live start requires typing `LIVE` in an interactive terminal. Claude must never answer that
   prompt, set the NTFY variables, or tap/post approvals on the user's behalf.
 - The technical-signal engine (`--watch`) is **paper only**: refused without `--paper`. Do not
@@ -119,6 +124,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   (`sell_to_close_climax`; paper simulates the resting order in `PaperBroker.work`, reason
   `PARABOLIC_CLIMAX_TP_MID` when it falls back to the midpoint). Stop loss, time limit, 15:55 and
   STOP exits sell from the bid down so they fill fast. Live P&L uses the average sell limit.
+- STOCK mode (`--stock`, user's rules, stock ONLY; options keep their own rules): buys
+  `--qty` shares at the ask on call signals only (`STOCK_SIGNALS`; put signals are commentary,
+  never short). Exits by ENTRY time (`STOCK_HOLD_SCHEDULE`, `stock_exit_reason`): 09:30-10:00
+  Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold 3 min, then Climax,
+  out at 6 min; entered after 15:30: no early exit, sold at `STOCK_CLOSE` 15:57 (closing-imbalance
+  data is not available from Robinhood). No stop loss. Sells start at the bid and step down.
+  P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

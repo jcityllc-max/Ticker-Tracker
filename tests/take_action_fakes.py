@@ -98,13 +98,24 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
                 return {"id": oid}
             return {"id": "x"}
         return place
+    def stock_order(name):
+        def place(symbol, quantity, limitPrice, **k):
+            calls.append((name, limitPrice, quantity))
+            oid = f"s{len(orders)}"
+            fill = fills.pop(0) if fills else quantity
+            orders[oid] = {"id": oid, "state": "filled" if fill == quantity else "queued",
+                           "cumulative_quantity": str(fill)}
+            return {"id": oid}
+        return place
     def cancel(oid):
         calls.append(("cancel_option_order", oid, None))
         orders[oid]["state"] = "cancelled"
     rh = types.SimpleNamespace(
         login=lambda **k: None,
         stocks=types.SimpleNamespace(
-            get_quotes=lambda syms: [{"symbol": mkt.sym, "last_trade_price": f"{mkt.spot(clk.t):.4f}"}],
+            get_quotes=lambda syms: [{"symbol": mkt.sym, "last_trade_price": f"{mkt.spot(clk.t):.4f}",
+                                      "bid_price": f"{mkt.spot(clk.t) - 0.01:.4f}",
+                                      "ask_price": f"{mkt.spot(clk.t) + 0.01:.4f}"}],
             get_latest_price=lambda t, **k: [mkt.spot(clk.t)],
             get_stock_historicals=lambda syms, interval, span, bounds: (
                 mkt.intraday_raw(clk.t) if interval == "5minute" else mkt.daily_raw(clk.t))),
@@ -123,7 +134,11 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
             cancel_option_order=cancel,
             get_option_order_info=lambda oid: orders[oid],
             cancel_all_option_orders=order("cancel_all_option_orders"),
-            get_all_open_option_orders=lambda: []),
+            get_all_open_option_orders=lambda: [],
+            order_buy_limit=stock_order("order_buy_limit"),
+            order_sell_limit=stock_order("order_sell_limit"),
+            get_stock_order_info=lambda oid: orders[oid],
+            cancel_stock_order=cancel),
         profiles=types.SimpleNamespace(load_account_profile=lambda: {"buying_power": buying_power}),
     )
     rh.options.get_open_option_positions = lambda: []

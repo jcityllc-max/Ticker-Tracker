@@ -217,6 +217,41 @@ ok("paper climax: limit 2.22 rests 60 s without a fill, then closes at the midpo
    held_open and still and st3["position"] is None and pos["exit_fill"] == 2.20
    and pos["exit_reason"] == "PARABOLIC_CLIMAX_TP_MID", (pos.get("working"), pos.get("exit_fill"), said2))
 
-TOTAL = 39
+# ---------------------------------------------------------------- STOCK mode (user's stock-only rules)
+sh = tas.stock_hold
+ok("stock hold: 09:30-10:00 climax or 30 min, 10:01-10:30 climax or 15 min, 10:31-15:30 3-6 min, after 15:30 -> 15:57",
+   sh(at(9, 45)) == {"min_hold": 0, "max_hold": 1800, "close_at": None}
+   and sh(at(10, 0) + timedelta(seconds=59))["max_hold"] == 1800 and sh(at(10, 1))["max_hold"] == 900
+   and sh(at(10, 30) + timedelta(seconds=30))["max_hold"] == 900
+   and sh(at(10, 31)) == {"min_hold": 180, "max_hold": 360, "close_at": None}
+   and sh(at(15, 30) + timedelta(seconds=30))["max_hold"] == 360 and sh(at(15, 31))["close_at"] == tas.STOCK_CLOSE)
+def spos(t):
+    return {"entry_at": t, "tp": 410.0, **sh(t)}
+er = tas.stock_exit_reason
+ok("stock exits: morning climax any time; midday climax only after 3 min, out at 6; after 15:30 only at 15:57",
+   er(spos(at(9, 40)), 410.0, at(9, 41)) == "PARABOLIC_CLIMAX_TP"
+   and er(spos(at(9, 40)), 409.0, at(10, 9, 59)) is None and er(spos(at(9, 40)), 409.0, at(10, 10)) == "TIME_LIMIT_30MIN"
+   and er(spos(at(10, 15)), 409.0, at(10, 30)) == "TIME_LIMIT_15MIN"
+   and er(spos(at(12, 0)), 411.0, at(12, 2)) is None and er(spos(at(12, 0)), 411.0, at(12, 3)) == "PARABOLIC_CLIMAX_TP"
+   and er(spos(at(12, 0)), 400.0, at(12, 6)) == "TIME_LIMIT_6MIN"
+   and er(spos(at(15, 35)), 420.0, at(15, 50)) is None and er(spos(at(15, 35)), 400.0, at(15, 57)) == "CLOSE_3:57")
+
+summ, lines, calls = run_session(up, at(9, 25), stock=True)
+ent, exs = ev(lines, "ENTRY (SIM)"), ev(lines, "EXIT (SIM)")
+ok("stock paper: buys shares at the ask on call signals, places NO orders", ent and calls == []
+   and all("share(s) at ask" in l and "Buy Call" in l for l in ent), (ent[:1], calls[:2]))
+def held_s(l):
+    a = l.split(" after ")[1].split(" ")[0].split(":"); return int(a[0]) * 60 + int(a[1])
+ok("stock paper: every exit follows the schedule for its entry time; P&L is per share (not x100)",
+   len(exs) == len(ent) and all(("TIME_LIMIT_" in l or "PARABOLIC_CLIMAX_TP" in l or "CLOSE_3:57" in l) for l in exs)
+   and all(abs(float(l.split("P&L ")[1].split()[0].replace(",", "")) - (float(l.split(" at bid ")[1].split()[0])
+           - float(l.split("(bought ")[1].split(")")[0]))) < 0.006 for l in exs)
+   and all(held_s(l) <= 1800 for l in exs), (exs[:3], summ["pnl"]))
+down = Market(path=lambda m: 0.0 if m < 30 else -0.12 * (m - 30), vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+summ_d, lines_d, calls_d = run_session(down, at(9, 25), stock=True)
+ok("stock paper: put signals are commentary only (no short sales, no entries)", not ev(lines_d, "ENTRY (SIM)")
+   and calls_d == [] and any("call signals only" in l for l in lines_d), [l for l in lines_d if "SIGNAL" in l][:2])
+
+TOTAL = 44
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

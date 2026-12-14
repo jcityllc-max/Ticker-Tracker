@@ -65,6 +65,44 @@ EXIT_QUOTE_RETRIES = 5
 
 ENTRY_SIGNALS = {"BUY_CALL": "call", "BUY_PUT": "put", "REVERSAL_CALL": "call", "REVERSAL_PUT": "put"}
 
+# ---- STOCK mode (user's rules; options keep the rules above, which follow the report)
+STOCK_SIGNALS = ("BUY_CALL", "REVERSAL_CALL")   # call signals only: buy shares; put signals are commentary
+STOCK_CLOSE = dtime(15, 57)                     # positions entered after 15:30 are sold at 15:57
+# by ENTRY time: (entered before, min hold s, max hold s); Parabolic Climax exits only after min hold
+STOCK_HOLD_SCHEDULE = ((dtime(10, 1), 0, 30 * 60),        # 09:30-10:00: climax or 30 min
+                       (dtime(10, 31), 0, 15 * 60),       # 10:01-10:30: climax or 15 min
+                       (dtime(15, 31), 3 * 60, 6 * 60))   # 10:31-15:30: 3-6 min (climax after 3, out at 6)
+
+
+def stock_hold(entry_at: datetime) -> dict:
+    """Hold rule for a stock position by entry time. After 15:30: no early exits, sold at 15:57."""
+    t = entry_at.time()
+    for before, lo, hi in STOCK_HOLD_SCHEDULE:
+        if t < before:
+            return {"min_hold": lo, "max_hold": hi, "close_at": None}
+    return {"min_hold": None, "max_hold": None, "close_at": STOCK_CLOSE}
+
+
+def stock_exit_reason(pos: dict, spot: float, now: datetime) -> str | None:
+    held = (now - pos["entry_at"]).total_seconds()
+    if now.time() >= STOCK_CLOSE:
+        return "CLOSE_3:57"
+    if pos["close_at"]:  # entered after 15:30: only the 15:57 sale
+        return None
+    if spot >= pos["tp"] and held >= pos["min_hold"]:
+        return "PARABOLIC_CLIMAX_TP"
+    if held >= pos["max_hold"]:
+        return f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
+    return None
+
+
+def stock_plan(h: dict, tp: float) -> str:
+    if h["close_at"]:
+        return f"hold to {h['close_at']:%H:%M} (entered after 15:30)"
+    if h["min_hold"]:
+        return f"Parabolic Climax {tp:.2f} after {h['min_hold'] // 60} min, else out at {h['max_hold'] // 60} min"
+    return f"Parabolic Climax {tp:.2f} or after {h['max_hold'] // 60} min"
+
 
 # ---------------------------------------------------------------- helpers
 
@@ -297,6 +335,13 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         return
 
     # exits: Parabolic Climax, or the entry-time hold limit. Exit Fast is commentary only.
+    if pos and pos.get("kind") == "stock":
+        reason = stock_exit_reason(pos, spot, now)
+        if reason:
+            broker.exit(sym, st, pos, reason, spot, now)
+        if st["position"] or st.get("pending"):
+            return
+        pos = None
     if pos and pos.get("working"):  # paper climax sell order resting (up to 60 s)
         broker.work(sym, st, pos, spot, now)
         return
@@ -331,6 +376,12 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
 
     # entries
     if sig not in ENTRY_SIGNALS or st["position"]:
+        return
+    if getattr(broker, "stock", False) and sig not in STOCK_SIGNALS:
+        note = (sig, "stock")
+        if st["last_note"] != note:
+            st["last_note"] = note
+            say(sym, "SIGNAL", f"{sig}: stock mode buys on call signals only; commentary")
         return
     side = ENTRY_SIGNALS[sig]
     blocked = None
@@ -438,9 +489,45 @@ class PaperBroker:
                 t["state"] = "UNCLOSED"
 
 
+class StockPaperBroker(PaperBroker):
+    """Simulated SHARE trades on call signals: buy at the ask, sell at the bid. No orders."""
+    stock = True
+
+    def enter(self, sym, st, side, sig, row, spot, now) -> None:
+        try:
+            q = ex.get_stock_quote(sym)
+        except Exception as e:
+            self.say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no stock quote: {e}")
+            return
+        h, tp = stock_hold(now), row["call_tp"]
+        trade = {"ticker": sym, "action": sig, "side": "call", "kind": "stock", "contract": f"{self.qty} sh {sym}",
+                 "entry_spot": spot, "entry_at": now, "entry_fill": q["ask"], "entry_limit": q["ask"], "tp": tp,
+                 "state": "HOLDING", "fails": 0, "qty": self.qty, **h}
+        self.say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {self.qty} share(s) at ask {q['ask']:.2f} "
+                 f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)} | cost ${q['ask'] * self.qty:,.2f}",
+                 bid=q["bid"], ask=q["ask"], tp=tp)
+        self.trades.append(trade)
+        _on_entered(st, trade, sig, "call", now)
+
+    def exit(self, sym, st, pos, reason, spot, now) -> None:
+        try:
+            bid = ex.get_stock_quote(sym)["bid"]
+        except Exception as e:
+            self.say(sym, "DATA", f"{reason}: no stock quote ({e}); retrying")
+            return
+        held = int((now - pos["entry_at"]).total_seconds())
+        pnl = (bid - pos["entry_fill"]) * pos["qty"]
+        pos.update(state="CLOSED", exit_reason=reason, exit_spot=spot, exit_fill=bid, exit_limit=bid, held_s=held,
+                   pnl=pnl)
+        st["position"] = None
+        self.say(sym, "EXIT (SIM)", f"{reason} | after {held // 60}:{held % 60:02d} -> would SELL {pos['qty']} share(s) "
+                 f"at bid {bid:.2f} (bought {pos['entry_fill']:.2f}) | P&L {pnl:+,.2f}", reason=reason, pnl=round(pnl, 2))
+
+
 class LiveBroker:
     """Real Robinhood orders. Every entry needs Approve on the phone; exits are automatic."""
     live = True
+    mult = 100   # option contract multiplier (1 for shares)
 
     def __init__(self, approver, qty: int, nearest: bool, say, max_trades: int = 3,
                  max_daily_loss: float = 100.0, approval_timeout: float = 60.0, pool=None):
@@ -486,7 +573,7 @@ class LiveBroker:
         limit = opt["mid"]  # user's rule: fill only at the midpoint
         cost = limit * 100 * self.qty
         try:
-            bp = ex._price(ex.rh.profiles.load_account_profile().get("buying_power"))
+            bp = ex._price(ex.rh.profiles.load_account_profile(**ex._acct()).get("buying_power"))
         except Exception:
             bp = None
         if bp is not None and cost > bp:
@@ -521,7 +608,7 @@ class LiveBroker:
         if not ex.market_open(now) or now.time() >= ENTRY_END or in_anchor_block(now):
             return {"status": "OUTSIDE_ENTRY_WINDOW"}
         opt = ctx["opt"]  # always the approved midpoint limit: never pays more than you approved
-        order = ex.rh.orders.order_buy_option_limit(
+        order = ex.rh.orders.order_buy_option_limit(**ex._acct(),
             positionEffect="open", creditOrDebit="debit", price=ctx["limit"], symbol=sym,
             quantity=self.qty, expirationDate=opt["expiration"], strike=opt["strike"],
             optionType=opt["type"], timeInForce="gfd")
@@ -587,13 +674,14 @@ class LiveBroker:
                  "contract": ctx["contract"], "qty": res["held"], "entry_spot": ctx["spot"],
                  "entry_at": res["at"], "entry_fill": ctx["limit"], "entry_limit": ctx["limit"],
                  "tp": ctx["tp"], "max_hold": ctx["max_hold"], "state": "HOLDING", "fails": 0,
-                 "entry_order_id": res["order_id"]}
+                 "entry_order_id": res["order_id"], **ctx.get("extra", {})}
         self.trades.append(trade)
         _on_entered(st, trade, ctx["sig"], ctx["side"], res["at"])
-        self.say(sym, "ENTRY (LIVE)", f"BOUGHT {res['held']} {ctx['contract']} at <= ${ctx['limit']:.2f} | exit at "
-                 f"Parabolic Climax {ctx['tp']:.2f} or after {ctx['max_hold'] // 60} min | order {res['order_id']}")
+        plan = ctx.get("plan") or f"Parabolic Climax {ctx['tp']:.2f} or after {ctx['max_hold'] // 60} min"
+        self.say(sym, "ENTRY (LIVE)", f"BOUGHT {res['held']} {ctx['contract']} at <= ${ctx['limit']:.2f} | exit: "
+                 f"{plan} | order {res['order_id']}")
         self._phone(f"{sym}: bought {res['held']} {ctx['contract']}",
-                    f"At <= ${ctx['limit']:.2f}. Auto-exit at {ctx['tp']:.2f} or {ctx['max_hold'] // 60} min.", tags=["white_check_mark"])
+                    f"At <= ${ctx['limit']:.2f}. Auto-exit: {plan}.", tags=["white_check_mark"])
         if self.stopped:  # STOP arrived while this order was in flight: close it right away
             self.say(sym, "STOP", f"filled after stop ({self.stopped}); closing immediately")
             self.exit(sym, st, trade, "STOP", ctx["spot"], now)
@@ -606,7 +694,7 @@ class LiveBroker:
             return
         sold, remaining = res["sold"], res["remaining"]
         sold_at = res.get("avg_limit") or res["last_limit"]
-        pnl = (sold_at - pos["entry_limit"]) * 100 * sold if sold else 0.0
+        pnl = (sold_at - pos["entry_limit"]) * self.mult * sold if sold else 0.0
         self.realized += pnl
         if remaining:
             pos["qty"] = remaining
@@ -665,12 +753,66 @@ class LiveBroker:
         self.pool.shutdown(wait=False)
 
 
+class StockLiveBroker(LiveBroker):
+    """Real SHARE orders on call signals. Every entry needs Approve on the phone; exits are automatic."""
+    stock = True
+    mult = 1
+
+    def enter(self, sym, st, side, sig, row, spot, now) -> None:
+        try:
+            q = ex.get_stock_quote(sym)
+        except Exception as e:
+            self.say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no stock quote: {e}")
+            _on_skipped(st, sig, side, now)
+            return
+        limit = q["ask"]   # marketable limit at the ask; never sent higher than this approved price
+        cost = limit * self.qty
+        try:
+            bp = ex._price(ex.rh.profiles.load_account_profile(**ex._acct()).get("buying_power"))
+        except Exception:
+            bp = None
+        if bp is not None and cost > bp:
+            self.say(sym, "NO ENTRY", f"{sig}: cost ${cost:,.2f} exceeds buying power ${bp:,.2f}")
+            _on_skipped(st, sig, side, now)
+            return
+        h, tp = stock_hold(now), row["call_tp"]
+        plan = stock_plan(h, tp)
+        contract = f"{self.qty} sh {sym}"
+        title = f"{sym} {sig.replace('_', ' ')}: approve live STOCK order?"
+        msg = (f"BUY {self.qty} share(s) of {sym} at limit ${limit:.2f} (bid {q['bid']:.2f} / ask {q['ask']:.2f}), "
+               f"max cost ${cost:,.2f}.\nSpot {spot:.2f}. Exits automatically: {plan}. No stop loss.\n"
+               f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
+        self.say(sym, "APPROVAL", f"sent to phone: BUY {contract} limit ${limit:.2f}, max ${cost:,.2f} "
+                 f"(expires {int(self.approval_timeout)}s)")
+        self.reserved += 1
+        st["pending"] = "approval"
+        ctx = {"sig": sig, "side": "call", "opt": None, "limit": limit, "tp": tp, "max_hold": h["max_hold"] or 0,
+               "contract": contract, "spot": spot, "staged_at": now, "plan": plan, "extra": {"kind": "stock", **h}}
+        self.futures[sym] = ("entry", self.pool.submit(self._entry_job, sym, ctx, title, msg), ctx)
+
+    def _entry_job(self, sym: str, ctx: dict, title: str, msg: str) -> dict:
+        decision = self.approver.request(title, msg, timeout_s=self.approval_timeout)
+        if decision != "APPROVED":
+            return {"status": decision}
+        now = ex._now()
+        if self.stopped:
+            return {"status": "STOPPED"}
+        if not ex.market_open(now) or now.time() >= ENTRY_END or in_anchor_block(now):
+            return {"status": "OUTSIDE_ENTRY_WINDOW"}
+        res = ex.buy_stock_limit(sym, self.qty, ctx["limit"])
+        return {"status": "FILLED" if res["held"] else "NOT_FILLED", "held": res["held"],
+                "order_id": res["order_id"], "at": ex._now()}
+
+    def _exit_job(self, pos: dict, reason: str = "") -> dict:
+        return ex.sell_stock_with_retries(pos["ticker"], pos["qty"])
+
+
 # ---------------------------------------------------------------- session
 
 def account_snapshot() -> dict:
     """Buying power and open option positions (read-only)."""
-    profile = ex.rh.profiles.load_account_profile() or {}
-    positions = ex.rh.options.get_open_option_positions() or []
+    profile = ex.rh.profiles.load_account_profile(**ex._acct()) or {}
+    positions = ex.rh.options.get_open_option_positions(**ex._acct()) or []
     return {"buying_power": ex._price(profile.get("buying_power")),
             "open_option_positions": [{"symbol": p.get("chain_symbol"), "type": p.get("type"),
                                        "qty": p.get("quantity")} for p in positions if p]}
@@ -680,9 +822,9 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     poll_s: float = 5.0, table_every_s: float = 300.0, log_dir: str = "logs",
                     out=print, live: bool = False, approver=None, max_trades: int = 3,
                     max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
-                    stop_loss_pct: float = STOP_LOSS_PCT) -> dict:
+                    stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False) -> dict:
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
-    mode = "live" if live else "paper"
+    mode = ("live" if live else "paper") + ("_stock" if stock else "")
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, f"{mode}_take_action_{ex._now():%Y-%m-%d}.jsonl")
     log_f = open(log_path, "a", encoding="utf-8")
@@ -697,14 +839,19 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     if live:
         if approver is None:
             raise RuntimeError("live mode needs a phone approver (NTFY_TOPIC / NTFY_REPLY_TOPIC)")
-        broker = LiveBroker(approver, qty, nearest, say, max_trades, max_daily_loss, approval_timeout, live_pool)
+        broker = (StockLiveBroker if stock else LiveBroker)(approver, qty, nearest, say, max_trades, max_daily_loss,
+                                                             approval_timeout, live_pool)
         say("-", "START", f"TAKE ACTION LIVE session: REAL orders, each entry needs Approve on your phone | "
             f"{', '.join(tickers)} | qty {qty} | max {max_trades} trades/day | stop after est. loss "
             f"${max_daily_loss:,.0f} | approval timeout {int(approval_timeout)}s | log {log_path}")
     else:
-        broker = PaperBroker(qty, nearest, say)
+        broker = (StockPaperBroker if stock else PaperBroker)(qty, nearest, say)
         say("-", "START", f"TAKE ACTION PAPER session, no orders will be placed | {', '.join(tickers)} | qty {qty} | "
             f"{'nearest' if nearest else '0DTE'} expiry | log {log_path}")
+    if stock:
+        say("-", "STOCK", f"STOCK mode: buys {qty} share(s) on call signals only (put signals are commentary) | exits "
+            f"by entry time: 09:30-10:00 Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold "
+            f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | no stop loss")
     say("-", "RULES", f"trigger locks after setup holds {LOCK_AFTER_S // 60}:00 | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
         f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
@@ -799,6 +946,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
 
 def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,
                           poll_s: float = 5.0, table_every_s: float = 300.0,
-                          log_dir: str = "logs", out=print, stop_loss_pct: float = STOP_LOSS_PCT) -> dict:
+                          log_dir: str = "logs", out=print, stop_loss_pct: float = STOP_LOSS_PCT,
+                          stock: bool = False) -> dict:
     return run_take_action(tickers, qty, nearest, poll_s, table_every_s, log_dir, out, live=False,
-                           stop_loss_pct=stop_loss_pct)
+                           stop_loss_pct=stop_loss_pct, stock=stock)

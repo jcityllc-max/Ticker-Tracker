@@ -87,6 +87,14 @@ def _exit_reason(action: str, spot: float | None, take_profit: float, invalidati
     return None
 
 
+ACCOUNT_NUMBER: str | None = None   # RH_ACCOUNT_NUMBER: trade this account, not the default one
+
+
+def _acct() -> dict:
+    """account_number kwarg for robin_stocks calls (empty = Robinhood's default account)."""
+    return {"account_number": ACCOUNT_NUMBER} if ACCOUNT_NUMBER else {}
+
+
 def ensure_login() -> None:
     global _LOGGED_IN
     if _LOGGED_IN:
@@ -97,6 +105,8 @@ def ensure_login() -> None:
     if not username or not password:
         raise RuntimeError(f"Missing RH_USERNAME or RH_PASSWORD: fill them in {ENV_PATH} "
                            "(copy .env.example to .env).")
+    global ACCOUNT_NUMBER
+    ACCOUNT_NUMBER = os.getenv("RH_ACCOUNT_NUMBER", "").strip() or None
     totp = pyotp.TOTP(totp_secret).now() if totp_secret else None
     rh.login(username=username, password=password, mfa_code=totp, store_session=True)
     _LOGGED_IN = True
@@ -262,7 +272,7 @@ def sell_to_close_with_retries(symbol: str, option_id: str, expiration: str, str
         except RuntimeError:
             bid = 0.0  # no bid: go straight to the floor price
         limit = option_tick_price(option_id, bid - first_offset - EXIT_STEP * attempt, "down")
-        order = rh.orders.order_sell_option_limit(
+        order = rh.orders.order_sell_option_limit(**_acct(),
             positionEffect="close", creditOrDebit="credit", price=limit, symbol=symbol,
             quantity=remaining, expirationDate=expiration, strike=strike,
             optionType=option_type, timeInForce="gfd",
@@ -282,6 +292,84 @@ def sell_to_close_with_retries(symbol: str, option_id: str, expiration: str, str
         remaining -= filled
         proceeds += filled * limit
         _log(f"{symbol} exit attempt {attempt + 1} @ ${limit:.2f}: filled {filled}, remaining {remaining}")
+    return {"sold": sold, "remaining": remaining, "order_ids": order_ids, "last_limit": limit,
+            "avg_limit": round(proceeds / sold, 4) if sold else 0.0}
+
+
+# ---------------------------------------------------------------- stock orders
+
+def get_stock_quote(symbol: str) -> dict:
+    """Bid/ask for a stock. Raises if either side is missing."""
+    q = (rh.stocks.get_quotes([symbol]) or [{}])[0] or {}
+    bid, ask = _price(q.get("bid_price")), _price(q.get("ask_price"))
+    if not bid or not ask:
+        raise RuntimeError(f"No usable quote for {symbol} (bid={q.get('bid_price')}, ask={q.get('ask_price')})")
+    return {"bid": round(bid, 2), "ask": round(ask, 2)}
+
+
+def _stock_filled_qty(info: dict) -> int:
+    try:
+        return int(float(info.get("cumulative_quantity") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def wait_for_stock_order(order_id: str, timeout_s: float) -> dict:
+    deadline = time.time() + timeout_s
+    info = rh.orders.get_stock_order_info(order_id) or {}
+    while info.get("state") not in TERMINAL_STATES and time.time() < deadline:
+        time.sleep(POLL_S)
+        info = rh.orders.get_stock_order_info(order_id) or info
+    return info
+
+
+def cancel_and_settle_stock(order_id: str) -> dict:
+    rh.orders.cancel_stock_order(order_id)
+    info = wait_for_stock_order(order_id, timeout_s=15)
+    if info.get("state") not in TERMINAL_STATES:
+        raise RuntimeError(f"Stock order {order_id} did not confirm cancellation (state={info.get('state')}).")
+    return info
+
+
+def buy_stock_limit(symbol: str, qty: int, limit: float) -> dict:
+    """Buy at `limit` (never higher), wait for the fill, cancel the rest. Returns {held, order_id}."""
+    order = rh.orders.order_buy_limit(symbol, qty, round(limit, 2), timeInForce="gfd", **_acct())
+    oid = _check_submitted(order, "Entry")
+    info = wait_for_stock_order(oid, ENTRY_FILL_TIMEOUT_S)
+    if info.get("state") != "filled":
+        info = cancel_and_settle_stock(oid)
+    return {"held": _stock_filled_qty(info), "order_id": oid}
+
+
+def sell_stock_with_retries(symbol: str, qty: int, first_offset: float = 0.0, step: float = 0.02) -> dict:
+    """Sell `qty` shares starting at the bid, re-pricing `step` lower each unfilled attempt.
+    Same result shape as sell_to_close_with_retries."""
+    remaining, sold, order_ids, limit, proceeds = qty, 0, [], 0.0, 0.0
+    for attempt in range(EXIT_MAX_ATTEMPTS):
+        if remaining <= 0:
+            break
+        try:
+            bid = get_stock_quote(symbol)["bid"]
+        except RuntimeError:
+            time.sleep(POLL_S)
+            continue  # no price to sell at: try again (never sells blind)
+        limit = max(0.01, round(bid - first_offset - step * attempt, 2))
+        order = rh.orders.order_sell_limit(symbol, remaining, limit, timeInForce="gfd", **_acct())
+        try:
+            oid = _check_submitted(order, "Exit")
+        except RuntimeError as e:
+            _log(f"{symbol} stock exit attempt {attempt + 1} rejected: {e}")
+            time.sleep(POLL_S)
+            continue
+        order_ids.append(oid)
+        info = wait_for_stock_order(oid, EXIT_FILL_TIMEOUT_S)
+        if info.get("state") != "filled":
+            info = cancel_and_settle_stock(oid)
+        filled = _stock_filled_qty(info)
+        sold += filled
+        remaining -= filled
+        proceeds += filled * limit
+        _log(f"{symbol} stock exit attempt {attempt + 1} @ ${limit:.2f}: filled {filled}, remaining {remaining}")
     return {"sold": sold, "remaining": remaining, "order_ids": order_ids, "last_limit": limit,
             "avg_limit": round(proceeds / sold, 4) if sold else 0.0}
 
@@ -319,7 +407,7 @@ def sell_to_close_climax(symbol: str, option_id: str, expiration: str, strike: f
         ticks = _TICKS.get(option_id)
         limit = (climax_sell_price(q["bid"], q["ask"], ticks=ticks) if stage == "premium"
                  else mid_sell_price(q["bid"], q["ask"], ticks))
-        order = rh.orders.order_sell_option_limit(
+        order = rh.orders.order_sell_option_limit(**_acct(),
             positionEffect="close", creditOrDebit="credit", price=limit, symbol=symbol,
             quantity=remaining, expirationDate=expiration, strike=strike,
             optionType=option_type, timeInForce="gfd",
@@ -386,7 +474,7 @@ def _scalp(ticker: str, action: str, trigger_price: float, take_profit_climax: f
         }, indent=2)
 
     # --- entry: submit, wait for fill, cancel any unfilled remainder
-    entry_order = rh.orders.order_buy_option_limit(
+    entry_order = rh.orders.order_buy_option_limit(**_acct(),
         positionEffect="open", creditOrDebit="debit", price=entry_limit, symbol=ticker,
         quantity=qty, expirationDate=opt["expiration"], strike=opt["strike"],
         optionType=opt["type"], timeInForce="gfd",
@@ -524,8 +612,8 @@ def arm_take_action_batch(
 def check_robinhood_positions() -> str:
     """Returns open Robinhood option positions and current account buying power."""
     ensure_login()
-    profile = rh.profiles.load_account_profile()
-    positions = rh.options.get_open_option_positions() or []
+    profile = rh.profiles.load_account_profile(**_acct())
+    positions = rh.options.get_open_option_positions(**_acct()) or []
     summary = [
         {
             "symbol": p.get("chain_symbol"),
@@ -545,12 +633,16 @@ def emergency_flatten_all(dry_run: bool = False) -> str:
     and are listed for manual handling."""
     ensure_login()
 
-    open_orders = rh.orders.get_all_open_option_orders() or []
+    open_orders = rh.orders.get_all_open_option_orders(**_acct()) or []
     if open_orders and not dry_run:
-        rh.orders.cancel_all_option_orders()
+        if ACCOUNT_NUMBER:  # cancel_all_option_orders has no account filter: cancel this account's one by one
+            for o in open_orders:
+                rh.orders.cancel_option_order(o["id"])
+        else:
+            rh.orders.cancel_all_option_orders()
         time.sleep(2)  # let cancellations settle before selling
 
-    positions = rh.options.get_open_option_positions() or []
+    positions = rh.options.get_open_option_positions(**_acct()) or []
     closed, skipped_short, failed = [], [], []
     for p in positions:
         qty = int(float(p.get("quantity") or 0))
@@ -774,7 +866,8 @@ def _paper_heartbeat(trades: list[dict], now: datetime, say) -> None:
 def _paper_summary(trades: list[dict], qty: int) -> dict:
     closed = [t for t in trades if t["state"] == "CLOSED"]
     pnl = sum(t["pnl"] for t in closed)
-    worse = sum((t["exit_limit"] - t["entry_limit"]) * 100 * qty for t in closed)
+    worse = sum((t["exit_limit"] - t["entry_limit"]) * (1 if t.get("kind") == "stock" else 100) * t.get("qty", qty)
+                for t in closed)
     wins = sum(1 for t in closed if t["pnl"] > 0)
     lines = []
     for t in trades:
@@ -989,10 +1082,12 @@ def _check_live() -> int:
     ok = True
     try:
         ensure_login()
-        profile = rh.profiles.load_account_profile() or {}
-        positions = rh.options.get_open_option_positions() or []
-        print(f"[ok] Robinhood login | buying power ${_price(profile.get('buying_power')) or 0:,.2f} | "
-              f"open option positions: {len(positions)}")
+        profile = rh.profiles.load_account_profile(**_acct()) or {}
+        positions = rh.options.get_open_option_positions(**_acct()) or []
+        acct = ACCOUNT_NUMBER or profile.get("account_number") or "?"
+        print(f"[ok] Robinhood login | account ...{str(acct)[-4:]}"
+              f"{'' if ACCOUNT_NUMBER else ' (DEFAULT account: set RH_ACCOUNT_NUMBER in .env to use your dedicated one)'}"
+              f" | buying power ${_price(profile.get('buying_power')) or 0:,.2f} | open option positions: {len(positions)}")
         print(f"[ok] market data: TSLA spot {get_live_spot('TSLA'):.2f}")
     except Exception as e:
         ok = False
@@ -1039,6 +1134,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="--live --take-action: seconds to wait for Approve on the phone")
     parser.add_argument("--stop-loss-pct", type=float, default=30.0,
                         help="--take-action: exit when the option bid is this %% below the entry price (default 30)")
+    parser.add_argument("--stock", action="store_true",
+                        help="--take-action: trade SHARES on call signals instead of options (stock exit schedule)")
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
     parser.add_argument("--check-live", action="store_true",
                         help="log in, show the account, and test a phone approval round trip; places NO orders")
@@ -1054,16 +1151,21 @@ def main(argv: list[str] | None = None) -> int:
         import take_action_session  # needs pandas/numpy
         if args.paper:
             take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll,
-                                                      stop_loss_pct=args.stop_loss_pct / 100)
+                                                      stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock)
             return 0
         import phone_approval
         try:
             approver = phone_approval.PhoneApprover.from_env()
         except ValueError as e:
             parser.error(f"{e}. Run --setup-phone first.")
-        print(f"LIVE TRADING with REAL money: {', '.join(args.tickers or ['full watchlist'])} | qty {args.qty} | "
-              f"max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f} | "
-              f"stop loss {args.stop_loss_pct:g}% per trade\n"
+        acct = os.getenv("RH_ACCOUNT_NUMBER", "").strip()
+        if not acct:
+            parser.error("live trading needs RH_ACCOUNT_NUMBER in .env (your dedicated account's number), so orders "
+                         "never go to your default account by accident")
+        what = f"{args.qty} share(s) per trade, call signals only" if args.stock else \
+            f"qty {args.qty} | stop loss {args.stop_loss_pct:g}% per trade"
+        print(f"LIVE TRADING with REAL money in account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
+              f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
         if not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
             print("Not started.")
@@ -1071,7 +1173,7 @@ def main(argv: list[str] | None = None) -> int:
         take_action_session.run_take_action(
             args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
             max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
-            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100)
+            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock)
         return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")

@@ -329,6 +329,47 @@ finally:
 ok("ticks: contract lookup uses the instrument's min_ticks for the midpoint buy limit (7.40 nickel / 7.42 penny)",
    o1["mid"] == 7.40 and o2["mid"] == 7.42 and o2["ticks"]["above_tick"] == 0.01, (o1, o2))
 
-TOTAL = 40
+# ---------------------------------------------------------------- dedicated account routing
+seen = {}
+def _rec(name):
+    def f(*a, **k):
+        seen[name] = k.get("account_number"); return {"id": "a1"}
+    return f
+_real_rh2 = ex.rh
+ex.rh = types.SimpleNamespace(
+    orders=types.SimpleNamespace(order_buy_limit=_rec("buy"), order_sell_limit=_rec("sell"),
+                                 order_sell_option_limit=_rec("opt_sell"),
+                                 get_stock_order_info=lambda oid: {"state": "filled", "cumulative_quantity": "1"},
+                                 get_option_order_info=lambda oid: {"state": "filled", "processed_quantity": "1"}),
+    stocks=types.SimpleNamespace(get_quotes=lambda s: [{"bid_price": "362.10", "ask_price": "362.14"}]),
+    options=types.SimpleNamespace(get_option_market_data_by_id=lambda oid: [{"bid_price": "1.00", "ask_price": "1.10"}]))
+try:
+    ex.ACCOUNT_NUMBER = "568250930"
+    b = ex.buy_stock_limit("TSLA", 1, 362.14)
+    s1 = ex.sell_stock_with_retries("TSLA", 1)
+    ex.sell_to_close_with_retries("TSLA", "o1", "2026-12-14", 365.0, "call", 1, 0.02)
+    with_acct = dict(seen); seen.clear()
+    ex.ACCOUNT_NUMBER = None
+    ex.buy_stock_limit("TSLA", 1, 362.14)
+finally:
+    ex.rh, ex.ACCOUNT_NUMBER = _real_rh2, None
+ok("account: with RH_ACCOUNT_NUMBER every order goes to that account; without it, no account is passed",
+   with_acct == {"buy": "568250930", "sell": "568250930", "opt_sell": "568250930"} and seen == {"buy": None}
+   and b["held"] == 1 and s1["sold"] == 1 and s1["last_limit"] == 362.10, (with_acct, seen, s1))
+_saved = {k: os.environ.pop(k, None) for k in ("RH_ACCOUNT_NUMBER", "NTFY_TOPIC", "NTFY_REPLY_TOPIC")}
+os.environ["NTFY_TOPIC"], os.environ["NTFY_REPLY_TOPIC"] = "t-test-a", "t-test-b"
+try:
+    ex.main(["--live", "--take-action", "--stock", "--tickers", "TSLA"]); refused = False
+except SystemExit as e:
+    refused = e.code == 2
+finally:
+    for k in ("NTFY_TOPIC", "NTFY_REPLY_TOPIC"):
+        os.environ.pop(k, None)
+    for k, v in _saved.items():
+        if v is not None:
+            os.environ[k] = v
+ok("account: live trading refuses to start without RH_ACCOUNT_NUMBER (never the default account by accident)", refused)
+
+TOTAL = 42
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

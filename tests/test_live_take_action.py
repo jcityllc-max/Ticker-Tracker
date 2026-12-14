@@ -246,6 +246,20 @@ ok("live: option falling 30% -> automatic sell with reason STOP_LOSS_30PCT",
    any("EXIT (LIVE)" in l and "STOP_LOSS_30PCT" in l for l in lines) and len(orders(calls, "order_sell_option_limit")) >= 1,
    [l for l in lines if "EXIT" in l or "STOP LOSS" in l][:3])
 
-TOTAL = 28
+# ---------------------------------------------------------------- STOCK mode, live
+phone = FakePhone()
+summ, lines, calls = live(up_market(), phone, max_trades=1, stock=True)
+msg = phone.requests[0][1] if phone.requests else ""
+names = [c[0] for c in calls]
+ok("live stock: phone prompt shows shares, limit at the ask, the stock exit plan and no stop loss",
+   "BUY 1 share(s) of TSLA at limit $" in msg and "No stop loss" in msg and "out at 6 min" in msg, msg)
+ok("live stock: approved -> one share buy at the approved limit, then an automatic share sell; no option orders",
+   names.count("order_buy_limit") == 1 and names.count("order_sell_limit") >= 1
+   and not any("option" in n for n in names)
+   and orders(calls, "order_buy_limit")[0][1] == float(msg.split("at limit $")[1].split(" ")[0]), calls[:4])
+ok("live stock: P&L counted per share (x1), trade closed", summ["trades_closed"] == 1 and abs(summ["pnl"]) < 20,
+   summ["headline"])
+
+TOTAL = 31
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
