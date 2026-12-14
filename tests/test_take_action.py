@@ -328,10 +328,21 @@ ok("report: setup/lock column states the locked trigger with its Parabolic Clima
    and any(x in pages[-1][1] for x in ("Parabolic Climax reached", "Trigger crossed", "Invalidated", "Cleared", "Locked, waiting")))
 ok("report: report-only mode places NO orders and opens no position",
    rcalls == [] and not any("ENTRY" in l for l in rlines) and os.path.exists(rpath))
+late_pages, late_lines, late_calls, _ = run_report_sim(up, at(16, 30), days=1)
+lp = late_pages[0][1] if late_pages else ""
+ok("report started AFTER the close: today's candles are replayed, every column filled, the day's locks tracked",
+   late_pages and "after the close" not in lp and ("Wait" in lp or "Buy" in lp)
+   and "Climax exit $" in lp and "Parabolic Climax (stated at lock)" in lp and "No trigger has locked today" not in lp
+   and any("CATCH-UP" in l for l in late_lines) and late_calls == [], (late_lines[:4], lp[lp.find("Tracked"):][:400]))
+mid_pages, mid_lines, _, _ = run_report_sim(up, at(13, 0), days=1)
+mp = mid_pages[0][1] if mid_pages else ""
+ok("report started mid-day: the morning's locks appear on the first page",
+   mid_pages and mid_pages[0][0] == at(13, 0) and "No trigger has locked today" not in mp
+   and ("Cleared" in mp or "Trigger crossed" in mp or "Parabolic Climax reached" in mp), mp[mp.find("Tracked"):][:500])
 import take_action_report as tar
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 58
+TOTAL = 60
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

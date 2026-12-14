@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `58/58 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `60/60 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -147,6 +147,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   today" table lists every lock with its status. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
+  session (started late or after the close, `catch_up` first replays today's completed candles
+  silently so every column and the day's lock tracking are filled; nothing is entered),
   session, last values + after-hours price after 16:00. Paper/live sessions also write
   `logs/report.html` every `table_every_s`; a report failure must never stop a session.
   Robinhood has no news / macro / MOC-imbalance feed: those cells say "n/a (no Robinhood feed)";

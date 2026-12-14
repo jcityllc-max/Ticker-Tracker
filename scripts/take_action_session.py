@@ -1054,6 +1054,28 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     return summary
 
 
+def catch_up(sym: str, st: dict, bars: list[dict], daily: dict, now: datetime, broker) -> int:
+    """Replay today's completed candles through the engine (silently) so a report started late, or
+    after the close, has every column plus the day's locks and their tracking. Each candle is
+    evaluated at its close; its high and low feed the trigger / climax tracking. Returns candles replayed."""
+    quiet = lambda *a, **k: None
+    today = [b for b in bars if b["t"].date() == now.date()]
+    n = 0
+    for b in today:
+        end_t = b["t"] + timedelta(minutes=5)
+        if end_t > now:
+            break
+        upto = [x for x in bars if x["t"] + timedelta(minutes=5) <= end_t]
+        if len(upto) < MIN_BARS:
+            continue
+        step(sym, st, end_t, b["close"], upto, daily, [], broker, quiet)
+        for px in (b["high"], b["low"]):
+            track_locks(st, end_t, px, st["last_sig"] or "WAIT", quiet, sym)
+        n += 1
+    st["last_note"] = None
+    return n
+
+
 REPORT_START = dtime(9, 15)
 REPORT_END = dtime(17, 0)
 
@@ -1082,6 +1104,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
             states = {t: new_state() for t in tickers}
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
             pre: dict[str, dict] = {}
+            caught: set[str] = set()
             while True:
                 now = ex._now()
                 if now.date() != day or now.time() >= end:
@@ -1091,7 +1114,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     if not daily:
                         daily = fetch_daily(tickers, now)
                     spots = fetch_spots(tickers, extended=not ex.market_open(now))
-                    if now.time() >= ex.MARKET_OPEN and not after and now.timestamp() - bars_at >= BAR_REFRESH_S:
+                    if now.time() >= ex.MARKET_OPEN and (not bars if after else now.timestamp() - bars_at >= BAR_REFRESH_S):
                         bars, bars_at = fetch_intraday(tickers, now), now.timestamp()
                 except Exception as e:
                     say("-", "DATA", f"market data request failed: {e}")
@@ -1102,10 +1125,18 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     d = daily.get(sym)
                     pre[sym] = {"spot": spot, "prior_close": d["prior_close"] if d else None,
                                 "note": "pre-market: engine starts after the 9:30 open" if now.time() < ex.MARKET_OPEN
-                                else "after the close: no session values (start the report before 16:00)" if after
                                 else "waiting for enough session bars"}
                     if spot is None or d is None or len(bars.get(sym, [])) < MIN_BARS:
                         continue
+                    if sym not in caught:   # started late or after the close: rebuild today first
+                        caught.add(sym)
+                        try:
+                            n = catch_up(sym, states[sym], bars[sym], d, now, broker)
+                            if n:
+                                say(sym, "CATCH-UP", f"replayed {n} of today's candles: {len(states[sym]['tracked'])} "
+                                    f"lock(s) today")
+                        except Exception as e:
+                            say(sym, "ERROR", f"catch-up failed: {e}")
                     if after:   # after the close: keep the last session values, show the after-hours price
                         if states[sym]["row"]:
                             states[sym]["row"]["live_spot"] = spot
