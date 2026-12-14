@@ -62,6 +62,8 @@ HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
                  (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
                  (dtime(23, 59), 2 * 60))   # 3:31 PM to the close
 CHAIN_REFRESH_S = 300
+NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
+NEWS_ITEMS = 2
 CHAIN_STRIKE_PCT = 0.08     # strikes within +/-8% of spot feed the GEX calculation
 BAR_REFRESH_S = 20
 MIN_BARS = 30
@@ -193,6 +195,58 @@ def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
             continue
         rows.append({"strike": float(i["strike_price"]), "type": i["type"], "gamma": gamma, "oi": float(oi)})
     return expiration, rows
+
+
+def _when(raw) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(raw).replace("Z", "+00:00")).astimezone(ex.EST)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_news(sym: str, n: int = NEWS_ITEMS) -> list[dict]:
+    """Latest Robinhood news headlines for a ticker: [{'title','source','url','at'}], newest first."""
+    items = []
+    for r in ex.rh.stocks.get_news(sym) or []:
+        at = _when(r.get("published_at"))
+        if r and r.get("title") and at:
+            items.append({"title": r["title"].strip(), "source": r.get("source") or "", "url": r.get("url") or "", "at": at})
+    return sorted(items, key=lambda x: x["at"], reverse=True)[:n]
+
+
+def fetch_earnings(sym: str, today) -> dict | None:
+    """Next (or just-reported) earnings from Robinhood: {'date', 'timing' 'am'/'pm'/''}."""
+    dates = []
+    for r in ex.rh.stocks.get_earnings(sym) or []:
+        rep = (r or {}).get("report") or {}
+        try:
+            d = datetime.strptime(str(rep.get("date"))[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        dates.append({"date": d, "timing": (rep.get("timing") or "").lower()})
+    if not dates:
+        return None
+    upcoming = [d for d in dates if d["date"] >= today - timedelta(days=1)]
+    return min(upcoming, key=lambda d: d["date"]) if upcoming else None
+
+
+def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict, say) -> None:
+    """News every NEWS_REFRESH_S, earnings once a day, into st['info']. Never raises."""
+    for sym in tickers:
+        st = states[sym]
+        info = st.setdefault("info", {})
+        if now.timestamp() - info_at.get(("news", sym), 0.0) >= NEWS_REFRESH_S:
+            info_at[("news", sym)] = now.timestamp()
+            try:
+                info["news"], info["news_error"] = fetch_news(sym), None
+            except Exception as e:
+                info["news_error"] = str(e)[:80]
+        if info_at.get(("earn", sym)) != now.date():
+            info_at[("earn", sym)] = now.date()
+            try:
+                info["earnings"], info["earnings_error"] = fetch_earnings(sym, now.date()), None
+            except Exception as e:
+                info["earnings_error"] = str(e)[:80]
 
 
 # ---------------------------------------------------------------- per-ticker state
@@ -980,6 +1034,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     short_data: set[str] = set()
     waiting_announced = False
     last_table = 0.0
+    info_at: dict = {}
     try:
         while True:
             broker.poll(states)
@@ -1035,6 +1090,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                 for sym in tickers:
                     out("    " + table_line(sym, states[sym], now))
                 if report_path:
+                    refresh_info(tickers, states, now, info_at, say)
                     write_report_page(report_path, tickers, states, now, f"{mode} session".replace("_", " "),
                                       stock=stock, refresh_s=table_every_s)
             time.sleep(poll_s)
@@ -1105,6 +1161,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
             pre: dict[str, dict] = {}
             caught: set[str] = set()
+            info_at: dict = {}
             while True:
                 now = ex._now()
                 if now.date() != day or now.time() >= end:
@@ -1154,6 +1211,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                         say(sym, "ERROR", f"evaluation failed: {e}")
                 if now.timestamp() - last >= every_s:
                     last = now.timestamp()
+                    refresh_info(tickers, states, now, info_at, say)
                     if write_report_page(path, tickers, states, now, "report only (no trading)", pre,
                                          refresh_s=every_s):
                         say("-", "REPORT", f"updated {path}")

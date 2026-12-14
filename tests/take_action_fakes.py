@@ -117,6 +117,16 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
                                       "bid_price": f"{mkt.spot(clk.t) - 0.01:.4f}",
                                       "ask_price": f"{mkt.spot(clk.t) + 0.01:.4f}"}],
             get_latest_price=lambda t, **k: [mkt.spot(clk.t)],
+            get_news=lambda sym: [
+                {"title": f"{sym} <b>rallies</b> on delivery numbers", "source": "Reuters", "url": "https://example.com/a",
+                 "published_at": (clk.t - timedelta(minutes=35)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")},
+                {"title": "Older story", "source": "AP", "url": "javascript:alert(1)",
+                 "published_at": (clk.t - timedelta(hours=30)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")},
+                {"title": "Oldest story", "source": "AP", "url": "https://example.com/c",
+                 "published_at": (clk.t - timedelta(days=5)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}],
+            get_earnings=lambda sym: [{"report": {"date": "2026-10-21", "timing": "pm"}},
+                                      {"report": {"date": (clk.t + timedelta(days=1)).strftime("%Y-%m-%d"), "timing": "pm"}},
+                                      {"report": {"date": "2027-04-21", "timing": "am"}}],
             get_stock_historicals=lambda syms, interval, span, bounds: (
                 mkt.intraday_raw(clk.t) if interval == "5minute" else mkt.daily_raw(clk.t))),
         options=types.SimpleNamespace(

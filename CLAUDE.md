@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `60/60 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `62/62 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -148,11 +148,16 @@ days and take several minutes; run them in the background. Add a test to the fak
   blocks every entry; places NO orders), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session (started late or after the close, `catch_up` first replays today's completed candles
-  silently so every column and the day's lock tracking are filled; nothing is entered),
-  session, last values + after-hours price after 16:00. Paper/live sessions also write
+  silently so every column and the day's lock tracking are filled; nothing is entered), and the
+  last session values + after-hours price after 16:00. Paper/live sessions also write
   `logs/report.html` every `table_every_s`; a report failure must never stop a session.
-  Robinhood has no news / macro / MOC-imbalance feed: those cells say "n/a (no Robinhood feed)";
-  never show the engine's placeholder driver text as if it were data. The user's example uses
+  Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
+  a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
+  `refresh_info` into `st["info"]`; information only, never used for signals; failures show
+  "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
+  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)") and no macro calendar
+  (planned: FRED with the user's own free key). Never show the engine's placeholder driver text
+  as if it were data. The user's example uses
   a newer "3-Regime" engine (S_t) that was pasted truncated and is not implemented.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).

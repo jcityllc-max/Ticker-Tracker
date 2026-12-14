@@ -286,10 +286,12 @@ ok("paper/live sessions also write the report page (stock session shows the stoc
    os.path.exists(rep_stock) and "Live 0DTE Multi-Asset Scalp Matrix" in open(rep_stock, encoding="utf-8").read()
    and "stock: " in open(rep_stock, encoding="utf-8").read())
 
-def run_report_sim(mkt, start, **kw):
+def run_report_sim(mkt, start, patch=None, **kw):
     clk = Clock(start)
     real_time, real_now, real_rh, real_write = tas.time, ex._now, ex.rh, tas.report.write_report
     rh, calls = fake_rh(mkt, clk)
+    if patch:
+        patch(rh)
     ex.rh, ex._now, ex._LOGGED_IN = rh, clk.now, False
     tas.time = types.SimpleNamespace(sleep=clk.sleep, time=lambda: clk.t.timestamp())
     pages = []
@@ -331,7 +333,7 @@ ok("report: report-only mode places NO orders and opens no position",
 late_pages, late_lines, late_calls, _ = run_report_sim(up, at(16, 30), days=1)
 lp = late_pages[0][1] if late_pages else ""
 ok("report started AFTER the close: today's candles are replayed, every column filled, the day's locks tracked",
-   late_pages and "after the close" not in lp and ("Wait" in lp or "Buy" in lp)
+   late_pages and "no session values" not in lp and ("Wait" in lp or "Buy" in lp)
    and "Climax exit $" in lp and "Parabolic Climax (stated at lock)" in lp and "No trigger has locked today" not in lp
    and any("CATCH-UP" in l for l in late_lines) and late_calls == [], (late_lines[:4], lp[lp.find("Tracked"):][:400]))
 mid_pages, mid_lines, _, _ = run_report_sim(up, at(13, 0), days=1)
@@ -339,10 +341,21 @@ mp = mid_pages[0][1] if mid_pages else ""
 ok("report started mid-day: the morning's locks appear on the first page",
    mid_pages and mid_pages[0][0] == at(13, 0) and "No trigger has locked today" not in mp
    and ("Cleared" in mp or "Trigger crossed" in mp or "Parabolic Climax reached" in mp), mp[mp.find("Tracked"):][:500])
+nw = mid_pages[-1][1]
+ok("report: Robinhood earnings date and the 2 newest headlines in the driver column (escaped, only http links)",
+   "Earnings in 1 day</b>: Thu Dec 10 (after the close)" in nw and "&lt;b&gt;rallies&lt;/b&gt;" in nw
+   and "Reuters · " in nw and "Older story" in nw and "Oldest story" not in nw and "javascript:" not in nw
+   and "Macro calendar: not connected" in nw, nw[nw.find("Earnings"):][:300] if "Earnings" in nw else nw[:200])
+def broken(rh):
+    rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
+    rh.stocks.get_earnings = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
+bp, bl, bc, _ = run_report_sim(up, at(15, 50), patch=broken, days=1)
+ok("report: a news/earnings failure shows 'unavailable' and the report keeps updating",
+   len(bp) >= 3 and "news unavailable" in bp[-1][1] and "earnings unavailable" in bp[-1][1] and bc == [])
 import take_action_report as tar
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 60
+TOTAL = 62
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

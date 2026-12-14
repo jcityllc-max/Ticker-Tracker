@@ -69,6 +69,53 @@ def _next_close(now: datetime) -> datetime:
     return now.replace(second=0, microsecond=0) + timedelta(minutes=5 - now.minute % 5)
 
 
+TIMING = {"am": "before the open", "pm": "after the close"}
+
+
+def _age(at: datetime, now: datetime) -> str:
+    mins = int((now - at).total_seconds() // 60)
+    if mins < 60:
+        return f"{max(mins, 0)}m ago"
+    if mins < 24 * 60:
+        return f"{mins // 60}h ago"
+    return f"{at:%b %d}"
+
+
+def driver_cell(st: dict, now: datetime) -> str:
+    """Macro / Corporate Driver: Robinhood earnings date + latest headlines (information only)."""
+    info = st.get("info")
+    if info is None:
+        return "<span class='muted'>loading news…</span>"
+    parts = []
+    e = info.get("earnings")
+    if e:
+        days, when = (e["date"] - now.date()).days, TIMING.get(e["timing"], "")
+        when = f" ({when})" if when else ""
+        if days == 0:
+            parts.append(f"<b class='earn'>EARNINGS TODAY</b>{when}")
+        elif days < 0:
+            parts.append(f"<b>Reported earnings yesterday</b>{when}")
+        elif days <= 7:
+            parts.append(f"<b class='earn'>Earnings in {days} day{'s' if days > 1 else ''}</b>: {e['date']:%a %b %d}{when}")
+        else:
+            parts.append(f"Next earnings {e['date']:%a %b %d}{when}")
+    elif info.get("earnings_error"):
+        parts.append("<span class='muted'>earnings unavailable</span>")
+    elif "earnings" in info:
+        parts.append("<span class='muted'>no earnings date listed</span>")
+    for n in info.get("news") or []:
+        title = n["title"] if len(n["title"]) <= 110 else n["title"][:107] + "…"
+        link = (f"<a href='{_e(n['url'])}' target='_blank' rel='noopener'>{_e(title)}</a>"
+                if n["url"].startswith(("http://", "https://")) else _e(title))
+        parts.append(f"{link}<br><small>{_e(n['source'])} · {_age(n['at'], now)}</small>")
+    if info.get("news_error"):
+        parts.append("<span class='muted'>news unavailable</span>")
+    elif "news" in info and not info.get("news"):
+        parts.append("<span class='muted'>no recent headlines</span>")
+    parts.append("<small class='muted'>Macro calendar: not connected</small>")
+    return "<br>".join(parts)
+
+
 def lock_status(st: dict, row: dict, now: datetime) -> str:
     """HTML: locked triggers with their Parabolic Climax, a setup forming, or what is missing."""
     spot, out = row["live_spot"], []
@@ -127,7 +174,8 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
-                       f"<td colspan='10' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td></tr>")
+                       f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
+                       f"<td class='news'>{driver_cell(st, now)}</td><td colspan='5'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         sig = row["signal_code"]
@@ -142,7 +190,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small></td>"
-            f"<td class='muted'>{NO_FEED}</td><td class='muted'>{NO_FEED}</td>"
+            f"<td class='muted'>{NO_FEED}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -250,6 +298,7 @@ tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-ch
 tr.exit td:first-child,li.exit{border-left:4px solid #e08a00}
 li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .callt{color:#1f9d55}.putt{color:#d64545}
+.news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 """
 
@@ -278,7 +327,8 @@ data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
 DMX ±50, ADX expanding); its Parabolic Climax is stated then and tracked. A candle closing back across VWAP with DMX
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
-ATR band for the current anchor. Imbalance and macro / corporate columns need a data feed Robinhood does not provide.
+ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min; information only, never
+used for signals). Imbalance and the macro calendar need data feeds Robinhood does not provide.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """
