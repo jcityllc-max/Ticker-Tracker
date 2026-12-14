@@ -297,6 +297,38 @@ ex.save_env_values({"NTFY_TOPIC": "x"}, _new)
 ok(".env: created from the template when missing", _new.read_text().startswith("# Private settings")
    and "RH_USERNAME=" in _new.read_text() and "NTFY_TOPIC=x" in _new.read_text())
 
-TOTAL = 36
+# ---------------------------------------------------------------- option tick grid
+tt = ex.to_tick
+ok("ticks: under $3 in pennies, from $3 in nickels; buys round down, premium sells round up",
+   tt(7.425, "down") == 7.40 and tt(7.44, "up") == 7.45 and tt(2.993, "down") == 2.99 and tt(2.991, "up") == 3.00
+   and tt(3.02, "down") == 3.00 and tt(3.00, "up") == 3.00 and tt(76.43, "down") == 76.40 and tt(0.004, "down") == 0.01,
+   [tt(7.425), tt(7.44, "up"), tt(2.991, "up"), tt(3.02), tt(0.004)])
+penny = {"below_tick": 0.01, "above_tick": 0.01, "cutoff_price": 3.00}
+ok("ticks: a contract's own min_ticks win (penny-everywhere contract keeps 7.42)",
+   tt(7.425, "down", penny) == 7.42 and ex._parse_ticks({"below_tick": "0.01", "above_tick": "0.05", "cutoff_price": "3.00"})
+   == ex.DEFAULT_TICKS and ex._parse_ticks(None) == ex.DEFAULT_TICKS)
+ok("ticks: climax sell 7.25/7.60 -> 7.45 (not 7.44), midpoint close -> 7.40 (not 7.43), never above the ask",
+   ex.climax_sell_price(7.25, 7.60) == 7.45 and ex.mid_sell_price(7.25, 7.60) == 7.40
+   and ex.climax_sell_price(7.55, 7.60) <= 7.60 and ex.climax_sell_price(1.00, 1.20) == 1.11)
+
+_real_rh, _real_now = ex.rh, ex._now
+def _rh_with(ticks, bid, ask):
+    return types.SimpleNamespace(
+        options=types.SimpleNamespace(
+            find_tradable_options=lambda *a, **k: [{"id": "tk1", "strike_price": "365", "type": "call",
+                                                   "expiration_date": "2026-12-14", "min_ticks": ticks}],
+            get_option_market_data_by_id=lambda oid: [{"bid_price": str(bid), "ask_price": str(ask)}]))
+try:
+    ex._now = lambda: datetime(2026, 12, 14, 12, 0, tzinfo=ex.EST)
+    ex.rh = _rh_with({"above_tick": "0.05", "below_tick": "0.01", "cutoff_price": "3.00"}, 7.25, 7.60)
+    o1 = ex.find_0dte_atm_option("TSLA", "call", 362.0, target_strike=367.0)
+    ex.rh = _rh_with({"above_tick": "0.01", "below_tick": "0.01", "cutoff_price": "3.00"}, 7.25, 7.60)
+    o2 = ex.find_0dte_atm_option("TSLA", "call", 362.0, target_strike=367.0)
+finally:
+    ex.rh, ex._now = _real_rh, _real_now
+ok("ticks: contract lookup uses the instrument's min_ticks for the midpoint buy limit (7.40 nickel / 7.42 penny)",
+   o1["mid"] == 7.40 and o2["mid"] == 7.42 and o2["ticks"]["above_tick"] == 0.01, (o1, o2))
+
+TOTAL = 40
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

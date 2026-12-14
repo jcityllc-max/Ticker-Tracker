@@ -226,7 +226,8 @@ def _sim_exit(trade: dict, reason: str, spot: float, now: datetime, qty: int, sa
     pnl = (bid - trade["entry_fill"]) * 100 * qty
     pct = (bid / trade["entry_fill"] - 1) * 100 if trade["entry_fill"] else 0.0
     trade.update(state="CLOSED", exit_reason=reason, exit_spot=spot, exit_fill=bid,
-                 exit_limit=bid if price is not None else max(0.01, round(bid - 0.02, 2)), held_s=held, pnl=pnl)
+                 exit_limit=bid if price is not None else ex.option_tick_price(trade["opt"]["id"], bid - 0.02, "down"),
+                 held_s=held, pnl=pnl)
     say(trade["ticker"], "EXIT (SIM)", f"{reason} | spot {spot:.2f} after {held // 60}:{held % 60:02d} -> would SELL "
         f"{qty} {trade['contract']} at {'limit' if price is not None else 'bid'} {bid:.2f} (bought {trade['entry_fill']:.2f}) | "
         f"P&L {pnl:+,.2f} ({pct:+.0f}%)", reason=reason, pnl=round(pnl, 2))
@@ -398,7 +399,7 @@ class PaperBroker:
             except Exception as e:
                 self.say(sym, "DATA", f"climax: no option quote ({e}); retrying")
                 return
-            limit = ex.climax_sell_price(q["bid"], q["ask"])
+            limit = ex.climax_sell_price(q["bid"], q["ask"], ticks=pos["opt"].get("ticks"))
             pos["working"] = {"limit": limit, "until": now + timedelta(seconds=ex.CLIMAX_WAIT_S), "spot": spot}
             self.say(sym, "CLIMAX SELL", f"Parabolic Climax {pos['tp']:.2f} reached (spot {spot:.2f}): sell limit "
                      f"{limit:.2f} = midpoint {(q['bid'] + q['ask']) / 2:.2f} + 10% of spread to ask {q['ask']:.2f}; "
@@ -419,7 +420,7 @@ class PaperBroker:
         elif now >= w["until"]:
             if not q:
                 return
-            price, reason = round((q["bid"] + q["ask"]) / 2, 2), "PARABOLIC_CLIMAX_TP_MID"
+            price, reason = ex.mid_sell_price(q["bid"], q["ask"], pos["opt"].get("ticks")), "PARABOLIC_CLIMAX_TP_MID"
         else:
             return
         if _sim_exit(pos, reason, spot, now, self.qty, self.say, price=price):

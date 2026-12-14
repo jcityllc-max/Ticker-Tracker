@@ -28,6 +28,7 @@ import os
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from datetime import datetime, time as dtime
 from zoneinfo import ZoneInfo
 
@@ -130,6 +131,34 @@ def get_option_quote(option_id: str) -> dict:
     return {"bid": round(bid, 2), "ask": round(ask, 2)}
 
 
+# Robinhood rejects option limit prices off the contract's tick grid (TSLA: $0.01 under $3.00,
+# $0.05 from $3.00). Each instrument reports its own min_ticks; this default is the usual rule.
+DEFAULT_TICKS = {"below_tick": 0.01, "above_tick": 0.05, "cutoff_price": 3.00}
+_TICKS: dict[str, dict] = {}   # option id -> min_ticks, filled when a contract is looked up
+
+
+def _parse_ticks(raw) -> dict:
+    try:
+        t = {k: float(raw[k]) for k in ("below_tick", "above_tick", "cutoff_price")}
+        return t if t["below_tick"] > 0 and t["above_tick"] > 0 else dict(DEFAULT_TICKS)
+    except (KeyError, TypeError, ValueError):
+        return dict(DEFAULT_TICKS)
+
+
+def to_tick(price: float, direction: str = "down", ticks: dict | None = None) -> float:
+    """Round a limit price onto the tick grid. Buys round down (never pay more than intended);
+    sells that must fill round down; premium sells round up. Never below one tick."""
+    t = ticks or DEFAULT_TICKS
+    d = Decimal(str(round(price, 6)))
+    tick = Decimal(str(t["below_tick"] if d < Decimal(str(t["cutoff_price"])) else t["above_tick"]))
+    q = (d / tick).to_integral_value(ROUND_FLOOR if direction == "down" else ROUND_CEILING) * tick
+    return max(float(q), float(t["below_tick"]))
+
+
+def option_tick_price(option_id: str, price: float, direction: str = "down") -> float:
+    return to_tick(price, direction, _TICKS.get(option_id))
+
+
 def nearest_expiration(ticker: str) -> str:
     """Earliest listed expiration on or after today (YYYY-MM-DD)."""
     today_str = _now().strftime("%Y-%m-%d")
@@ -171,12 +200,14 @@ def find_0dte_atm_option(ticker: str, option_type: str, spot: float, nearest: bo
     target = spot if target_strike is None else target_strike
     closest = min(chains, key=lambda c: abs(float(c["strike_price"]) - target))
     quote = get_option_quote(closest["id"])
+    ticks = _TICKS[closest["id"]] = _parse_ticks(closest.get("min_ticks"))
     return {
         "id": closest["id"],
         "strike": float(closest["strike_price"]),
         "expiration": expiration,
         "type": option_type.lower(),
-        "mid": round((quote["bid"] + quote["ask"]) / 2, 2),
+        "mid": to_tick((quote["bid"] + quote["ask"]) / 2, "down", ticks),  # buy limit: never above the midpoint
+        "ticks": ticks,
         **quote,
     }
 
@@ -230,7 +261,7 @@ def sell_to_close_with_retries(symbol: str, option_id: str, expiration: str, str
             bid = get_option_quote(option_id)["bid"]
         except RuntimeError:
             bid = 0.0  # no bid: go straight to the floor price
-        limit = max(0.01, round(bid - first_offset - EXIT_STEP * attempt, 2))
+        limit = option_tick_price(option_id, bid - first_offset - EXIT_STEP * attempt, "down")
         order = rh.orders.order_sell_option_limit(
             positionEffect="close", creditOrDebit="credit", price=limit, symbol=symbol,
             quantity=remaining, expirationDate=expiration, strike=strike,
@@ -259,9 +290,15 @@ CLIMAX_PREMIUM = 0.10     # sell at midpoint + 10% of the midpoint-to-ask spread
 CLIMAX_WAIT_S = 60        # ...for up to 60 s, then at the midpoint
 
 
-def climax_sell_price(bid: float, ask: float, premium: float = CLIMAX_PREMIUM) -> float:
+def climax_sell_price(bid: float, ask: float, premium: float = CLIMAX_PREMIUM, ticks: dict | None = None) -> float:
+    """Midpoint + 10% of the midpoint-to-ask spread, rounded UP onto the tick grid."""
     mid = (bid + ask) / 2
-    return round(mid + premium * (ask - mid), 2)
+    return to_tick(mid + premium * (ask - mid), "up", ticks)
+
+
+def mid_sell_price(bid: float, ask: float, ticks: dict | None = None) -> float:
+    """Midpoint, rounded DOWN onto the tick grid so the close fills."""
+    return to_tick((bid + ask) / 2, "down", ticks)
 
 
 def sell_to_close_climax(symbol: str, option_id: str, expiration: str, strike: float,
@@ -279,7 +316,9 @@ def sell_to_close_climax(symbol: str, option_id: str, expiration: str, strike: f
         except RuntimeError as e:
             _log(f"{symbol} climax exit: no quote ({e}); falling back")
             break
-        limit = climax_sell_price(q["bid"], q["ask"]) if stage == "premium" else round((q["bid"] + q["ask"]) / 2, 2)
+        ticks = _TICKS.get(option_id)
+        limit = (climax_sell_price(q["bid"], q["ask"], ticks=ticks) if stage == "premium"
+                 else mid_sell_price(q["bid"], q["ask"], ticks))
         order = rh.orders.order_sell_option_limit(
             positionEffect="close", creditOrDebit="credit", price=limit, symbol=symbol,
             quantity=remaining, expirationDate=expiration, strike=strike,
@@ -335,7 +374,7 @@ def _scalp(ticker: str, action: str, trigger_price: float, take_profit_climax: f
         return f"[PENDING | RH {tag}] {ticker} spot ${spot:.2f} has not crossed trigger ${trigger_price:.2f}."
 
     opt = find_0dte_atm_option(ticker, option_type, spot)
-    entry_limit = round(opt["ask"] + 0.02, 2)
+    entry_limit = to_tick(opt["ask"] + 0.02, "down", opt.get("ticks"))
     contract = f"{opt['expiration']} ${opt['strike']} {opt['type'].upper()}"
 
     if dry_run:
@@ -672,7 +711,7 @@ def _paper_enter(t: dict, now: datetime, qty: int, say, max_fails: int) -> bool:
             say(t["ticker"], "DATA", f"triggered at {t['spot']:.2f} but contract lookup failed ({e}); retrying")
         return False
     t.update(state="HOLDING", opt=opt, entry_spot=t["spot"], entry_ts=now.timestamp(),
-             entry_fill=opt["ask"], entry_limit=round(opt["ask"] + 0.02, 2), fails=0)
+             entry_fill=opt["ask"], entry_limit=to_tick(opt["ask"] + 0.02, "down", opt.get("ticks")), fails=0)
     contract = f"{opt['expiration']} ${opt['strike']:g} {opt['type'].upper()}"
     t["contract"] = contract
     say(t["ticker"], "ENTRY (SIM)",
@@ -705,7 +744,7 @@ def _paper_hold(t: dict, now: datetime, qty: int, say) -> None:
         bid = 0.0
         say(t["ticker"], "DATA", f"{reason}: no option quote after {t['fails']} tries; booking exit at $0.00")
     t.update(state="CLOSED", exit_reason=reason, exit_spot=spot, exit_fill=bid,
-             exit_limit=max(0.01, round(bid - 0.02, 2)), held_s=int(elapsed))
+             exit_limit=option_tick_price(t["opt"]["id"], bid - 0.02, "down"), held_s=int(elapsed))
     pnl = (bid - t["entry_fill"]) * 100 * qty
     pct = (bid / t["entry_fill"] - 1) * 100 if t["entry_fill"] else 0.0
     t["pnl"] = pnl

@@ -188,8 +188,8 @@ summ, lines, calls = run_session(steep, at(9, 25))
 ent = ev(lines, "ENTRY (SIM)")
 def mid_ok(l):
     m = float(l.split("at midpoint ")[1].split(" ")[0]); b = float(l.split("(bid ")[1].split(" ")[0])
-    a = float(l.split("/ ask ")[1].split(")")[0]); return m == round((b + a) / 2, 2)
-ok("paper: every entry is priced at the bid/ask midpoint", ent and all(mid_ok(l) for l in ent), ent[:1])
+    a = float(l.split("/ ask ")[1].split(")")[0]); return m == ex.to_tick((b + a) / 2, "down")
+ok("paper: every entry is priced at the bid/ask midpoint (rounded down to the tick grid)", ent and all(mid_ok(l) for l in ent), ent[:1])
 csell = [i for i, l in enumerate(lines) if " CLIMAX SELL " in l]
 ok("paper: Parabolic Climax places a sell at midpoint + 10% (CLIMAX SELL), then exits at that limit",
    csell and "+ 10% of spread" in lines[csell[0]]

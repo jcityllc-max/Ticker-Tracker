@@ -116,7 +116,7 @@ summ, lines, calls = live(up_market(), phone, max_trades=1)
 msg = phone.requests[0][1]
 bid = float(msg.split("midpoint of bid ")[1].split(" ")[0]); ask = float(msg.split("/ ask ")[1].split(")")[0])
 lim = float(msg.split("at limit $")[1].split(" ")[0])
-ok("live: entry limit is the bid/ask midpoint", lim == round((bid + ask) / 2, 2), (bid, ask, lim))
+ok("live: entry limit is the bid/ask midpoint, rounded down to the tick grid", lim == ex.to_tick((bid + ask) / 2, "down"), (bid, ask, lim))
 strike = float(msg.split("2026-12-09 $")[1].split(" ")[0])
 spot = float(msg.split("Spot ")[1].split(". ")[0])
 listed = [round(400 * (1 + k / 100)) for k in range(-10, 11)]
@@ -135,7 +135,7 @@ try:
 finally:
     ex.rh = real_rh
 sells = orders(calls2, "order_sell_option_limit")
-mid = round((q["bid"] + q["ask"]) / 2, 2)
+mid = ex.mid_sell_price(q["bid"], q["ask"])
 ok("climax sell: first at midpoint + 10% of spread to ask, then at the midpoint after the wait",
    [s_[1] for s_ in sells] == [ex.climax_sell_price(q["bid"], q["ask"]), mid] and res["sold"] == 1
    and res["remaining"] == 0 and res["avg_limit"] == mid and ("cancel_option_order", "o0", None) in calls2, (sells, res, q))

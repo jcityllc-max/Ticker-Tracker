@@ -40,7 +40,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `36/36 passed`, `39/39 passed` and
+Run all three test scripts after any change; they must print `40/40 passed`, `39/39 passed` and
 `28/28 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -124,6 +124,11 @@ days and take several minutes; run them in the background. Add a test to the fak
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per
   contract. ATM lookup lists instruments then quotes one contract.
 - Robinhood has no option market orders via robin_stocks; everything is a `gfd` limit order.
+- Every option limit price goes through `to_tick` / `option_tick_price` (Robinhood rejects prices
+  off the contract's tick grid; TSLA: $0.01 under $3.00, $0.05 from $3.00). Ticks come from the
+  instrument's `min_ticks` (cached in `_TICKS` by contract lookup; `DEFAULT_TICKS` otherwise).
+  Buys and must-fill sells round DOWN (never pay above the approved midpoint); the climax
+  premium sell rounds UP (never above the ask).
 
 ## Code style
 
