@@ -68,6 +68,7 @@ ENTRY_SIGNALS = {"BUY_CALL": "call", "BUY_PUT": "put", "REVERSAL_CALL": "call", 
 # ---- STOCK mode (user's rules; options keep the rules above, which follow the report)
 STOCK_SIGNALS = ("BUY_CALL", "REVERSAL_CALL")   # call signals only: buy shares; put signals are commentary
 STOCK_CLOSE = dtime(15, 57)                     # positions entered after 15:30 are sold at 15:57
+STOCK_STOP_LOSS_PCT = 0.05                      # sell when the share price falls 5% below entry (any time)
 # by ENTRY time: (entered before, min hold s, max hold s); Parabolic Climax exits only after min hold
 STOCK_HOLD_SCHEDULE = ((dtime(10, 1), 0, 30 * 60),        # 09:30-10:00: climax or 30 min
                        (dtime(10, 31), 0, 15 * 60),       # 10:01-10:30: climax or 15 min
@@ -87,6 +88,8 @@ def stock_exit_reason(pos: dict, spot: float, now: datetime) -> str | None:
     held = (now - pos["entry_at"]).total_seconds()
     if now.time() >= STOCK_CLOSE:
         return "CLOSE_3:57"
+    if pos.get("stop") and spot <= pos["stop"]:
+        return f"STOP_LOSS_{int(round(pos['stop_pct'] * 100))}PCT"
     if pos["close_at"]:  # entered after 15:30: only the 15:57 sale
         return None
     if spot >= pos["tp"] and held >= pos["min_hold"]:
@@ -500,11 +503,14 @@ class StockPaperBroker(PaperBroker):
             self.say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no stock quote: {e}")
             return
         h, tp = stock_hold(now), row["call_tp"]
+        pct = getattr(self, "stock_stop_pct", STOCK_STOP_LOSS_PCT)
+        stop = round(q["ask"] * (1 - pct), 2)
         trade = {"ticker": sym, "action": sig, "side": "call", "kind": "stock", "contract": f"{self.qty} sh {sym}",
                  "entry_spot": spot, "entry_at": now, "entry_fill": q["ask"], "entry_limit": q["ask"], "tp": tp,
-                 "state": "HOLDING", "fails": 0, "qty": self.qty, **h}
+                 "state": "HOLDING", "fails": 0, "qty": self.qty, "stop": stop, "stop_pct": pct, **h}
         self.say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {self.qty} share(s) at ask {q['ask']:.2f} "
-                 f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)} | cost ${q['ask'] * self.qty:,.2f}",
+                 f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%) | "
+                 f"cost ${q['ask'] * self.qty:,.2f}",
                  bid=q["bid"], ask=q["ask"], tp=tp)
         self.trades.append(trade)
         _on_entered(st, trade, sig, "call", now)
@@ -776,18 +782,21 @@ class StockLiveBroker(LiveBroker):
             _on_skipped(st, sig, side, now)
             return
         h, tp = stock_hold(now), row["call_tp"]
-        plan = stock_plan(h, tp)
+        pct = getattr(self, "stock_stop_pct", STOCK_STOP_LOSS_PCT)
+        stop = round(limit * (1 - pct), 2)
+        plan = f"{stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%)"
         contract = f"{self.qty} sh {sym}"
         title = f"{sym} {sig.replace('_', ' ')}: approve live STOCK order?"
         msg = (f"BUY {self.qty} share(s) of {sym} at limit ${limit:.2f} (bid {q['bid']:.2f} / ask {q['ask']:.2f}), "
-               f"max cost ${cost:,.2f}.\nSpot {spot:.2f}. Exits automatically: {plan}. No stop loss.\n"
+               f"max cost ${cost:,.2f}.\nSpot {spot:.2f}. Exits automatically: {plan}.\n"
                f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
         self.say(sym, "APPROVAL", f"sent to phone: BUY {contract} limit ${limit:.2f}, max ${cost:,.2f} "
                  f"(expires {int(self.approval_timeout)}s)")
         self.reserved += 1
         st["pending"] = "approval"
         ctx = {"sig": sig, "side": "call", "opt": None, "limit": limit, "tp": tp, "max_hold": h["max_hold"] or 0,
-               "contract": contract, "spot": spot, "staged_at": now, "plan": plan, "extra": {"kind": "stock", **h}}
+               "contract": contract, "spot": spot, "staged_at": now, "plan": plan,
+               "extra": {"kind": "stock", "stop": stop, "stop_pct": pct, **h}}
         self.futures[sym] = ("entry", self.pool.submit(self._entry_job, sym, ctx, title, msg), ctx)
 
     def _entry_job(self, sym: str, ctx: dict, title: str, msg: str) -> dict:
@@ -822,7 +831,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     poll_s: float = 5.0, table_every_s: float = 300.0, log_dir: str = "logs",
                     out=print, live: bool = False, approver=None, max_trades: int = 3,
                     max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
-                    stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False) -> dict:
+                    stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False,
+                    stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT) -> dict:
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = ("live" if live else "paper") + ("_stock" if stock else "")
     os.makedirs(log_dir, exist_ok=True)
@@ -851,13 +861,15 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     if stock:
         say("-", "STOCK", f"STOCK mode: buys {qty} share(s) on call signals only (put signals are commentary) | exits "
             f"by entry time: 09:30-10:00 Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold "
-            f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | no stop loss")
+            f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | stop loss when the share "
+            f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)")
     say("-", "RULES", f"trigger locks after setup holds {LOCK_AFTER_S // 60}:00 | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
         f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
         f"(12:00-15:30), 2 min (15:31+); stop loss when the option bid is {int(round(stop_loss_pct * 100))}% "
         f"below entry; Exit Fast is commentary only")
     broker.stop_loss_pct = stop_loss_pct
+    broker.stock_stop_pct = stock_stop_loss_pct
     ex.ensure_login()
     if live:
         acct = account_snapshot()
@@ -947,6 +959,6 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
 def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,
                           poll_s: float = 5.0, table_every_s: float = 300.0,
                           log_dir: str = "logs", out=print, stop_loss_pct: float = STOP_LOSS_PCT,
-                          stock: bool = False) -> dict:
+                          stock: bool = False, stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT) -> dict:
     return run_take_action(tickers, qty, nearest, poll_s, table_every_s, log_dir, out, live=False,
-                           stop_loss_pct=stop_loss_pct, stock=stock)
+                           stop_loss_pct=stop_loss_pct, stock=stock, stock_stop_loss_pct=stock_stop_loss_pct)

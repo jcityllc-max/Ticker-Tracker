@@ -226,7 +226,7 @@ ok("stock hold: 09:30-10:00 climax or 30 min, 10:01-10:30 climax or 15 min, 10:3
    and sh(at(10, 31)) == {"min_hold": 180, "max_hold": 360, "close_at": None}
    and sh(at(15, 30) + timedelta(seconds=30))["max_hold"] == 360 and sh(at(15, 31))["close_at"] == tas.STOCK_CLOSE)
 def spos(t):
-    return {"entry_at": t, "tp": 410.0, **sh(t)}
+    return {"entry_at": t, "tp": 410.0, "stop": 380.0, "stop_pct": 0.05, **sh(t)}
 er = tas.stock_exit_reason
 ok("stock exits: morning climax any time; midday climax only after 3 min, out at 6; after 15:30 only at 15:57",
    er(spos(at(9, 40)), 410.0, at(9, 41)) == "PARABOLIC_CLIMAX_TP"
@@ -236,10 +236,19 @@ ok("stock exits: morning climax any time; midday climax only after 3 min, out at
    and er(spos(at(12, 0)), 400.0, at(12, 6)) == "TIME_LIMIT_6MIN"
    and er(spos(at(15, 35)), 420.0, at(15, 50)) is None and er(spos(at(15, 35)), 400.0, at(15, 57)) == "CLOSE_3:57")
 
+ok("stock stop loss: 5% below entry exits at any time, even before 3 min and after 15:30; 30% stays for options",
+   er(spos(at(12, 0)), 380.0, at(12, 1)) == "STOP_LOSS_5PCT" and er(spos(at(12, 0)), 380.01, at(12, 1)) is None
+   and er(spos(at(15, 35)), 379.0, at(15, 40)) == "STOP_LOSS_5PCT" and tas.STOCK_STOP_LOSS_PCT == 0.05
+   and tas.STOP_LOSS_PCT == 0.30)
 summ, lines, calls = run_session(up, at(9, 25), stock=True)
 ent, exs = ev(lines, "ENTRY (SIM)"), ev(lines, "EXIT (SIM)")
-ok("stock paper: buys shares at the ask on call signals, places NO orders", ent and calls == []
-   and all("share(s) at ask" in l and "Buy Call" in l for l in ent), (ent[:1], calls[:2]))
+ok("stock paper: buys shares at the ask on call signals with a 5% stop, places NO orders", ent and calls == []
+   and all("share(s) at ask" in l and "Buy Call" in l and "(-5%)" in l for l in ent), (ent[:1], calls[:2]))
+crash = Market(path=lambda m: 0.0 if m < 30 else (0.12 * (m - 30) if m < 86 else 0.12 * 56 - 25 * (m - 86)),
+               vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+summ_c, lines_c, _ = run_session(crash, at(9, 25), stock=True)
+ok("stock paper: a fast drop after entry exits at STOP_LOSS_5PCT", any("STOP_LOSS_5PCT" in l for l in ev(lines_c, "EXIT (SIM)")),
+   ev(lines_c, "EXIT (SIM)")[-3:])
 def held_s(l):
     a = l.split(" after ")[1].split(" ")[0].split(":"); return int(a[0]) * 60 + int(a[1])
 ok("stock paper: every exit follows the schedule for its entry time; P&L is per share (not x100)",
@@ -252,6 +261,6 @@ summ_d, lines_d, calls_d = run_session(down, at(9, 25), stock=True)
 ok("stock paper: put signals are commentary only (no short sales, no entries)", not ev(lines_d, "ENTRY (SIM)")
    and calls_d == [] and any("call signals only" in l for l in lines_d), [l for l in lines_d if "SIGNAL" in l][:2])
 
-TOTAL = 44
+TOTAL = 46
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

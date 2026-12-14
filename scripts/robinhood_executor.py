@@ -1133,7 +1133,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approval-timeout", type=float, default=60.0,
                         help="--live --take-action: seconds to wait for Approve on the phone")
     parser.add_argument("--stop-loss-pct", type=float, default=30.0,
-                        help="--take-action: exit when the option bid is this %% below the entry price (default 30)")
+                        help="--take-action options: exit when the option bid is this %% below entry (default 30)")
+    parser.add_argument("--stock-stop-loss-pct", type=float, default=5.0,
+                        help="--take-action --stock: exit when the share price is this %% below entry (default 5)")
     parser.add_argument("--stock", action="store_true",
                         help="--take-action: trade SHARES on call signals instead of options (stock exit schedule)")
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
@@ -1151,7 +1153,8 @@ def main(argv: list[str] | None = None) -> int:
         import take_action_session  # needs pandas/numpy
         if args.paper:
             take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll,
-                                                      stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock)
+                                                      stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
+                                                      stock_stop_loss_pct=args.stock_stop_loss_pct / 100)
             return 0
         import phone_approval
         try:
@@ -1162,7 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
         if not acct:
             parser.error("live trading needs RH_ACCOUNT_NUMBER in .env (your dedicated account's number), so orders "
                          "never go to your default account by accident")
-        what = f"{args.qty} share(s) per trade, call signals only" if args.stock else \
+        what = f"{args.qty} share(s) per trade, call signals only, stop loss {args.stock_stop_loss_pct:g}%" if args.stock else \
             f"qty {args.qty} | stop loss {args.stop_loss_pct:g}% per trade"
         print(f"LIVE TRADING with REAL money in account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
               f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
@@ -1173,7 +1176,8 @@ def main(argv: list[str] | None = None) -> int:
         take_action_session.run_take_action(
             args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
             max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
-            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock)
+            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
+            stock_stop_loss_pct=args.stock_stop_loss_pct / 100)
         return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")

@@ -251,8 +251,10 @@ phone = FakePhone()
 summ, lines, calls = live(up_market(), phone, max_trades=1, stock=True)
 msg = phone.requests[0][1] if phone.requests else ""
 names = [c[0] for c in calls]
-ok("live stock: phone prompt shows shares, limit at the ask, the stock exit plan and no stop loss",
-   "BUY 1 share(s) of TSLA at limit $" in msg and "No stop loss" in msg and "out at 6 min" in msg, msg)
+lim_s = float(msg.split("at limit $")[1].split(" ")[0]) if msg else 0
+ok("live stock: phone prompt shows shares, limit at the ask, the stock exit plan and the 5% stop loss",
+   "BUY 1 share(s) of TSLA at limit $" in msg and f"stop loss {round(lim_s * 0.95, 2):.2f} (-5%)" in msg
+   and "out at 6 min" in msg, msg)
 ok("live stock: approved -> one share buy at the approved limit, then an automatic share sell; no option orders",
    names.count("order_buy_limit") == 1 and names.count("order_sell_limit") >= 1
    and not any("option" in n for n in names)

@@ -42,7 +42,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `44/44 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `46/46 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -129,7 +129,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   never short). Exits by ENTRY time (`STOCK_HOLD_SCHEDULE`, `stock_exit_reason`): 09:30-10:00
   Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold 3 min, then Climax,
   out at 6 min; entered after 15:30: no early exit, sold at `STOCK_CLOSE` 15:57 (closing-imbalance
-  data is not available from Robinhood). No stop loss. Sells start at the bid and step down.
+  data is not available from Robinhood). Stop loss (user's rule, stock only): sell when the share
+  price falls `STOCK_STOP_LOSS_PCT` = 5% below entry, at any time (`--stock-stop-loss-pct`);
+  options keep 30% on the option bid. Sells start at the bid and step down.
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
