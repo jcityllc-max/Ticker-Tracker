@@ -16,10 +16,13 @@ Per ticker, every poll:
     (daily bars), and the nearest-expiration chain's gamma + open interest by strike
     (refreshed every CHAIN_REFRESH_S) for Zero Gamma / Net GEX.
  2. evaluate_ticker_row() from the user's engine.
- 3. TRIGGER LOCK: the engine's live call trigger is always above spot, so it can never be
-    crossed. The call SETUP (spot > VWAP, DMX >= 50, ADX expanding) must hold continuously for
-    LOCK_AFTER_S (5 min); the call trigger is then locked at its value at that moment and passed
-    back into the engine. Puts mirror this. Locks clear when they fire or at the anchor flip.
+ 3. TRIGGER LOCK (user's rule): the engine's live call trigger is always above spot, so it can
+    never be crossed. When a completed 5-minute candle CLOSES with the call SETUP intact (close >
+    VWAP, DMX >= 50, ADX expanding), the call trigger locks at its value then and is passed back
+    into the engine; the Parabolic Climax is stated at the same moment and tracked (crossed /
+    climax reached / invalidated). A candle closing back below VWAP with DMX <= -35 (the engine's
+    reversal test) invalidates the lock. Puts mirror this. Locks also clear when they fire, when
+    their climax is reached, and at the 11:00 anchor flip.
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
  5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
@@ -46,7 +49,7 @@ import ta_signals as ta
 import take_action_engine as eng
 import take_action_report as report
 
-LOCK_AFTER_S = 300          # setup must hold this long before a trigger locks
+REVERSAL_DMX = 35           # a lock is invalidated by a candle closing past VWAP with DMX at -35 / +35
 ACTION_HOLD_S = 300         # a fired entry action stays latched this long
 ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 ENTRY_END = dtime(15, 45)   # "Now - 3:45 PM (Same-Day Window)"
@@ -197,36 +200,89 @@ def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
 def new_state() -> dict:
     return {"call_since": None, "put_since": None, "call_lock": None, "put_lock": None,
             "latch_sig": None, "latch_until": None, "position": None, "prior_action": None,
-            "extreme": None, "regime": None, "last_sig": None, "last_note": None, "row": None}
+            "extreme": None, "regime": None, "last_sig": None, "last_note": None, "row": None,
+            "lock_bar": None, "tracked": []}
 
 
-def update_locks(st: dict, now: datetime, spot: float, vwap: float, dmx: dict,
-                 live_call: float, live_put: float, say, sym: str) -> None:
-    score, expanding = dmx["dmx_score"], dmx["adx_expanding"]
-    setups = (("call", spot > vwap and score >= 50 and expanding, live_call),
-              ("put", spot < vwap and score <= -50 and expanding, live_put))
-    for side, setup, live in setups:
-        since_k, lock_k = f"{side}_since", f"{side}_lock"
-        if setup:
-            if st[since_k] is None:
-                st[since_k] = now
-                if st[lock_k] is None:
-                    say(sym, "SETUP", f"{side.upper()} setup started (spot vs VWAP, DMX {score:+d}, ADX expanding); "
-                        f"trigger locks if it holds {LOCK_AFTER_S // 60}:00")
-            if st[lock_k] is None and (now - st[since_k]).total_seconds() >= LOCK_AFTER_S:
-                st[lock_k] = {"price": live, "at": now}
-                side_txt = ">" if side == "call" else "<"
-                say(sym, "LOCKED", f"{side.upper()} trigger locked at {side_txt} ${live:.2f} (setup held "
-                    f"{LOCK_AFTER_S // 60}:00, spot {spot:.2f})", lock=live)
-        else:
-            if st[since_k] is not None and st[lock_k] is None:
-                held = int((now - st[since_k]).total_seconds())
-                say(sym, "SETUP", f"{side.upper()} setup broke after {held // 60}:{held % 60:02d}; not locked")
-            st[since_k] = None
+def _setup(side: str, price: float, vwap: float, dmx: dict) -> bool:
+    """The engine's entry setup: right side of VWAP, DMX >= +50 / <= -50, ADX expanding."""
+    if side == "call":
+        return price > vwap and dmx["dmx_score"] >= 50 and bool(dmx["adx_expanding"])
+    return price < vwap and dmx["dmx_score"] <= -50 and bool(dmx["adx_expanding"])
 
 
-def clear_locks(st: dict, side: str | None = None) -> None:
+def _reversed(side: str, close: float, vwap: float, dmx: dict) -> bool:
+    """Technical reversal against a lock (the engine's own Reversal test): the candle closes on the
+    other side of VWAP with DMX at or past -35 (call) / +35 (put) and volume not regressing."""
+    if dmx.get("vol_trend") == "Regressing":
+        return False
+    if side == "call":
+        return close < vwap and dmx["dmx_score"] <= -REVERSAL_DMX
+    return close > vwap and dmx["dmx_score"] >= REVERSAL_DMX
+
+
+def update_locks(st: dict, now: datetime, spot: float, bar: dict, vwap: float, dmx: dict, row: dict,
+                 say, sym: str) -> None:
+    """TRIGGER LOCK (user's rule): the trigger locks when a completed 5-minute candle CLOSES with the
+    setup intact. The Parabolic Climax is stated and frozen at the same moment and tracked from
+    then on. A lock is invalidated when a completed candle shows a technical reversal."""
+    for side in ("call", "put"):  # display only: setup visible now, candle not closed yet
+        k = f"{side}_since"
+        st[k] = (st[k] or now) if (_setup(side, spot, vwap, dmx) and not st[f"{side}_lock"]) else None
+    if bar is None or st.get("lock_bar") == bar["t"]:
+        return
+    st["lock_bar"] = bar["t"]                       # evaluate each completed candle once
+    close, candle = bar["close"], bar["t"] + timedelta(minutes=5)
+    for t in st["tracked"]:
+        if t["status"] in ("ACTIVE", "CROSSED") and _reversed(t["side"], close, vwap, dmx):
+            t.update(status="INVALIDATED", status_at=now,
+                     note=f"reversal on the {candle:%H:%M} candle: close {close:.2f} "
+                          f"{'below' if t['side'] == 'call' else 'above'} VWAP {vwap:.2f}, DMX {dmx['dmx_score']:+d}")
+            if st[f"{t['side']}_lock"] is t:
+                st[f"{t['side']}_lock"] = None
+            say(sym, "INVALIDATED", f"{t['side'].upper()} lock {t['price']:.2f} / climax {t['climax']:.2f}: {t['note']}")
+    for side in ("call", "put"):
+        if st[f"{side}_lock"] or not _setup(side, close, vwap, dmx):
+            continue
+        price, climax = row[f"live_{side}_trigger"], row[f"{side}_tp"]
+        t = {"side": side, "price": price, "climax": climax, "at": now, "candle": candle, "spot": spot,
+             "status": "ACTIVE", "status_at": now, "note": "", "best": spot}
+        st[f"{side}_lock"] = t
+        st["tracked"].append(t)
+        sign = ">" if side == "call" else "<"
+        say(sym, "LOCKED", f"{side.upper()} trigger locked at {sign} ${price:.2f} on the {candle:%H:%M} candle close "
+            f"(close {close:.2f}, VWAP {vwap:.2f}, DMX {dmx['dmx_score']:+d}, ADX expanding) | Parabolic Climax "
+            f"${climax:.2f} (tracking)", lock=price, climax=climax)
+
+
+def track_locks(st: dict, now: datetime, spot: float, sig: str, say, sym: str) -> None:
+    """Follow every lock made today: trigger crossed, Parabolic Climax reached (that setup is then
+    done and its lock released, so nothing is bought at the climax)."""
+    for t in st["tracked"]:
+        if t["status"] not in ("ACTIVE", "CROSSED"):
+            continue
+        up = t["side"] == "call"
+        t["best"] = max(t["best"], spot) if up else min(t["best"], spot)
+        if (spot >= t["climax"]) if up else (spot <= t["climax"]):
+            t.update(status="CLIMAX", status_at=now, note=f"spot {spot:.2f}")
+            if st[f"{t['side']}_lock"] is t:
+                st[f"{t['side']}_lock"] = None
+            say(sym, "CLIMAX", f"{t['side'].upper()} setup locked {t['at']:%H:%M} reached its Parabolic Climax "
+                f"${t['climax']:.2f} (spot {spot:.2f}); lock released")
+        elif t["status"] == "ACTIVE" and ((spot >= t["price"]) if up else (spot <= t["price"])):
+            t.update(status="CROSSED", status_at=now, note=f"engine: {sig}")
+            say(sym, "CROSSED", f"{t['side'].upper()} locked trigger ${t['price']:.2f} crossed (spot {spot:.2f}); "
+                f"engine says {sig}; tracking Parabolic Climax ${t['climax']:.2f}")
+
+
+def clear_locks(st: dict, side: str | None = None, why: str | None = None) -> None:
+    """Release locks. With `why` (anchor flip) their tracking ends too; without it (entry made or
+    skipped) the setup stays tracked to its climax or invalidation."""
     for s in ([side] if side else ["call", "put"]):
+        if why:
+            for t in st["tracked"]:
+                if t["side"] == s and t["status"] in ("ACTIVE", "CROSSED"):
+                    t.update(status="CLEARED", status_at=None, note=why)
         st[f"{s}_lock"] = None
         st[f"{s}_since"] = None
 
@@ -302,7 +358,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     anchor = eng.resolve_dynamic_anchor(now)
     if st["regime"] != anchor["regime"]:
         if st["regime"] is not None:
-            clear_locks(st)
+            clear_locks(st, why="anchor flip")
             say(sym, "ANCHOR", f"anchor flip -> {anchor['regime']}; trigger locks cleared")
         st["regime"] = anchor["regime"]
 
@@ -329,7 +385,8 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     }
     row = eng.evaluate_ticker_row(item, anchor)
     st["row"] = row
-    update_locks(st, now, spot, vwap, row["dmx"], row["live_call_trigger"], row["live_put_trigger"], say, sym)
+    update_locks(st, now, spot, today[-1], vwap, row["dmx"], row, say, sym)
+    track_locks(st, now, spot, row["signal_code"], say, sym)
 
     sig = row["signal_code"]
     if sig != st["last_sig"]:
@@ -900,7 +957,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
             f"by entry time: 09:30-10:00 Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold "
             f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | stop loss when the share "
             f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)")
-    say("-", "RULES", f"trigger locks after setup holds {LOCK_AFTER_S // 60}:00 | entry action held "
+    say("-", "RULES", f"trigger locks on a 5-min candle close with the setup intact (Parabolic Climax stated then and tracked; "
+        f"invalidated by a reversal candle: close past VWAP, DMX past {REVERSAL_DMX}) | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
         f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
         f"(12:00-15:30), 2 min (15:31+); stop loss when the option bid is {int(round(stop_loss_pct * 100))}% "

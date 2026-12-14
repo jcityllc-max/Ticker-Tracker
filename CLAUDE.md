@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `54/54 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `58/58 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -104,12 +104,17 @@ days and take several minutes; run them in the background. Add a test to the fak
   `--max-trades` per ticker per day, no new entries after 15:30 ET.
 - Indicator math (Wilder ADX/DI/ATR, EMA, VWAP) was checked against an independent pandas
   implementation; keep it pure (no network) so it stays testable.
-- Take Action trigger lock (user's rule): the engine's live call trigger is always above spot,
-  so it can never be crossed. The call setup (spot > VWAP, DMX >= 50, ADX expanding) must hold
-  continuously for `LOCK_AFTER_S` = 5 min, then the trigger locks at that moment's value and is
-  passed back as `locked_call_trigger` (puts mirror). Locks clear when they fire or at the anchor
-  flip. A fired entry action is held `ACTION_HOLD_S` = 5 min (no new entries for that ticker).
-  No entries 10:55-11:00 ET or after 15:45.
+- Take Action trigger lock (user's rules): the engine's live call trigger is always above spot,
+  so it can never be crossed. `update_locks` evaluates each COMPLETED 5-min candle once: if it
+  closes with the call setup intact (close > VWAP, DMX >= 50, ADX expanding) the trigger locks at
+  that moment's value (passed back as `locked_call_trigger`) and the Parabolic Climax (`call_tp`
+  then) is stated and frozen for tracking (puts mirror). Invalidation: a candle closing back across
+  VWAP with DMX at/past -35 / +35 and volume not regressing (`REVERSAL_DMX`, the engine's own
+  reversal test). `track_locks` follows every lock in `st["tracked"]`: ACTIVE -> CROSSED (trigger
+  crossed) -> CLIMAX (lock released; nothing is bought at the climax) / INVALIDATED / CLEARED
+  (11:00 anchor flip). Locks also clear when they fire. The locked climax is for tracking; a trade's
+  exit target is still the engine's `call_tp` / `put_tp` at entry. A fired entry action is held
+  `ACTION_HOLD_S` = 5 min (no new entries for that ticker). No entries 10:55-11:00 ET or after 15:45.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
   Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit; or at
   the stop loss (user's rule): the option's bid falls `STOP_LOSS_PCT` = 30% below the entry
@@ -137,7 +142,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
 - Displayed report (user's request): `scripts/take_action_report.py` renders the user's three
   sections (Take Action summary, 0DTE scalp matrix, active triggers) as HTML with a 5-min
-  `meta refresh`; written atomically. `--report` (`run_report`) is report-only (`ReportBroker`
+  `meta refresh`; written atomically. Each ticker shows its setup / lock status (locked trigger +
+  stated Parabolic Climax + distance, setup forming, or what is missing) and a "Tracked setups
+  today" table lists every lock with its status. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session, last values + after-hours price after 16:00. Paper/live sessions also write

@@ -61,34 +61,52 @@ ok("time limits by entry time: 9:30-12:00 15 min, 12:00-15:30 5 min, 15:31+ 2 mi
 
 st, said = tas.new_state(), []
 say = lambda *a, **k: said.append(a)
-strong = {"dmx_score": 60, "adx_expanding": True}
-for sec in range(0, 300, 5):
-    tas.update_locks(st, at(10, 0) + timedelta(seconds=sec), 401, 400, strong, 402.0 + sec / 100, 398, say, "TSLA")
-ok("lock: setup held 4:55 -> not locked yet", st["call_lock"] is None and st["call_since"] == at(10, 0))
-tas.update_locks(st, at(10, 5), 401, 400, strong, 405.55, 398, say, "TSLA")
-ok("lock: setup held 5:00 -> call trigger locked at that moment's value", st["call_lock"]["price"] == 405.55, st)
-tas.update_locks(st, at(10, 6), 399, 400, strong, 401.0, 398, say, "TSLA")
-ok("lock: setup breaking after the lock keeps the locked level", st["call_lock"]["price"] == 405.55 and st["call_since"] is None)
+strong = {"dmx_score": 60, "adx_expanding": True, "vol_trend": "Elevated"}
+row = {"live_call_trigger": 402.5, "live_put_trigger": 397.0, "call_tp": 406.0, "put_tp": 394.0}
+bar = lambda h, m, c: {"t": at(h, m), "close": c}
+tas.update_locks(st, at(10, 3), 401, bar(9, 55, 399.5), 400, strong, row, say, "TSLA")
+ok("lock: setup visible mid-candle but the last candle closed below VWAP -> forming, not locked",
+   st["call_lock"] is None and st["call_since"] == at(10, 3))
+tas.update_locks(st, at(10, 5), 401, bar(10, 0, 401), 400, strong, row, say, "TSLA")
+lk = st["call_lock"]
+ok("lock: a 5-min candle closing with the setup intact locks the trigger, climax stated at the same moment",
+   lk and lk["price"] == 402.5 and lk["climax"] == 406.0 and lk["candle"] == at(10, 5) and st["tracked"] == [lk]
+   and any("Parabolic Climax $406.00 (tracking)" in a[2] for a in said), (st, said[-1:]))
+tas.update_locks(st, at(10, 6), 399, bar(10, 0, 401), 400, {"dmx_score": -40, "adx_expanding": True}, row, say, "TSLA")
+ok("lock: each candle is evaluated once (same candle again changes nothing)", st["call_lock"] is lk)
+tas.update_locks(st, at(10, 10), 399.5, bar(10, 5, 399.5), 400, {"dmx_score": -20, "adx_expanding": True, "vol_trend": "Elevated"},
+                 dict(row, live_call_trigger=401.0), say, "TSLA")
+ok("lock: a weak pullback below VWAP (DMX -20) is not a reversal: lock and level kept", st["call_lock"] is lk
+   and lk["price"] == 402.5 and lk["status"] == "ACTIVE")
+tas.update_locks(st, at(10, 15), 398, bar(10, 10, 398), 400, {"dmx_score": -36, "adx_expanding": True, "vol_trend": "Elevated"},
+                 row, say, "TSLA")
+ok("lock: reversal candle (close below VWAP, DMX <= -35) invalidates the lock",
+   st["call_lock"] is None and lk["status"] == "INVALIDATED" and "reversal" in lk["note"], lk)
 st2 = tas.new_state()
-tas.update_locks(st2, at(10, 0), 401, 400, strong, 402, 398, say, "TSLA")
-tas.update_locks(st2, at(10, 3), 401, 400, {"dmx_score": 40, "adx_expanding": True}, 402, 398, say, "TSLA")
-tas.update_locks(st2, at(10, 4), 401, 400, strong, 402, 398, say, "TSLA")
-tas.update_locks(st2, at(10, 8), 401, 400, strong, 402, 398, say, "TSLA")
-ok("lock: setup interrupted -> 5:00 clock restarts", st2["call_lock"] is None and st2["call_since"] == at(10, 4), st2)
-tas.update_locks(st2, at(10, 0), 399, 400, {"dmx_score": -60, "adx_expanding": True}, 402, 396.4, say, "TSLA")
-ok("lock: put setup is the mirror (spot < VWAP, DMX <= -50)", st2["put_since"] == at(10, 0))
+tas.update_locks(st2, at(10, 5), 401, bar(10, 0, 401), 400, strong, row, say, "TSLA")
+tas.track_locks(st2, at(10, 6), 402.6, "BUY_CALL", say, "TSLA")
+c1 = st2["call_lock"]["status"]
+tas.track_locks(st2, at(10, 8), 406.1, "WAIT", say, "TSLA")
+t2 = st2["tracked"][0]
+ok("tracking: trigger crossed, then Parabolic Climax reached -> lock released (nothing bought at the climax)",
+   c1 == "CROSSED" and t2["status"] == "CLIMAX" and st2["call_lock"] is None and t2["best"] == 406.1, t2)
+st3 = tas.new_state()
+tas.update_locks(st3, at(10, 5), 399, bar(10, 0, 399), 400, {"dmx_score": -60, "adx_expanding": True}, row, say, "TSLA")
+ok("lock: put setup is the mirror (close < VWAP, DMX <= -50), put climax stated",
+   st3["put_lock"]["price"] == 397.0 and st3["put_lock"]["climax"] == 394.0 and st3["call_lock"] is None)
+tas.clear_locks(st3, why="anchor flip")
+ok("lock: anchor flip clears locks and ends their tracking", st3["put_lock"] is None and st3["tracked"][0]["status"] == "CLEARED")
 
 # ---------------------------------------------------------------- full paper session
 
 summ, lines, calls = run_session(up, at(9, 25))
-setup, locked, entries, exits = ev(lines, "SETUP"), ev(lines, "LOCKED"), ev(lines, "ENTRY (SIM)"), ev(lines, "EXIT (SIM)")
+locked, entries, exits = ev(lines, "LOCKED"), ev(lines, "ENTRY (SIM)"), ev(lines, "EXIT (SIM)")
 ok("session: placed NO orders", calls == [], calls)
-ok("session: call setup starts, then trigger locks 5:00 later", setup and locked
-   and locked[0][:8] >= "10:", (setup[:2], locked[:1]))
+ok("session: trigger locks on a 5-min candle close, with its Parabolic Climax stated",
+   locked and "candle close" in locked[0] and "Parabolic Climax $" in locked[0], locked[:1])
 first_lock = datetime.strptime("2026-12-09 " + locked[0][:8], "%Y-%m-%d %H:%M:%S").replace(tzinfo=EST)
-first_setup = datetime.strptime("2026-12-09 " + setup[0][:8], "%Y-%m-%d %H:%M:%S").replace(tzinfo=EST)
-ok("session: lock happens exactly 5:00 after setup start", (first_lock - first_setup).total_seconds() == 300,
-   (setup[0], locked[0]))
+ok("session: lock happens on the first poll after a candle closes (within 5 s of a 5-min boundary)",
+   first_lock.minute % 5 == 0 and first_lock.second <= 5, locked[0])
 ok("session: Buy Call entry only after the lock, at/above the locked trigger", entries and entries[0][:8] > locked[0][:8]
    and "Buy Call @ >" in entries[0], (locked[0], entries[:1]))
 ok("session: each entry is followed by an exit (Parabolic Climax or time limit only)", len(exits) == len(entries) >= 1
@@ -120,8 +138,8 @@ ok("anchor window: a signal at 10:55-11:00 is not taken, and the 11:00 flip clea
 # Exit Fast: rally, then a sharp drop below VWAP while holding
 def spike_then_drop(m):
     if m < 30: return 0.0
-    if m < 85: return 0.12 * (m - 30)
-    return 6.6 - 0.6 * (m - 85)      # sharp drop while the first call (entered ~10:51) is still held
+    if m < 80: return 0.12 * (m - 30)
+    return 6.0 - 0.6 * (m - 80)      # sharp drop while the first call (entered ~10:44) is still held
 ef = Market(path=spike_then_drop, vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
 summ, lines, calls = run_session(ef, at(9, 30))
 ok("Exit Fast or reversal handling: a drop below VWAP produces Exit Fast / Reversal actions",
@@ -244,7 +262,7 @@ summ, lines, calls = run_session(up, at(9, 25), stock=True)
 ent, exs = ev(lines, "ENTRY (SIM)"), ev(lines, "EXIT (SIM)")
 ok("stock paper: buys shares at the ask on call signals with a 5% stop, places NO orders", ent and calls == []
    and all("share(s) at ask" in l and "Buy Call" in l and "(-5%)" in l for l in ent), (ent[:1], calls[:2]))
-crash = Market(path=lambda m: 0.0 if m < 30 else (0.12 * (m - 30) if m < 86 else 0.12 * 56 - 25 * (m - 86)),
+crash = Market(path=lambda m: 0.0 if m < 30 else (0.12 * (m - 30) if m < 79 else 0.12 * 49 - 25 * (m - 79)),
                vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
 rep_stock = os.path.join(tempfile.mkdtemp(), "report.html")
 summ_c, lines_c, _ = run_session(crash, at(9, 25), stock=True, report_path=rep_stock)
@@ -304,12 +322,16 @@ ok("report: in session shows VWAP, triggers with climax exits, projected floor/c
                for p in mid), mid[:1])
 ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
    any("[LOCKED]" in p and "Buy Call above" in p.split("3. Active Trigger")[1] for _, p in pages))
+ok("report: setup/lock column states the locked trigger with its Parabolic Climax; tracked setups table lists each lock",
+   any("CALL LOCKED &gt;" in p and "Parabolic Climax <b>$" in p for _, p in pages)
+   and "Tracked setups today" in pages[-1][1] and "Parabolic Climax (stated at lock)" in pages[-1][1]
+   and any(x in pages[-1][1] for x in ("Parabolic Climax reached", "Trigger crossed", "Invalidated", "Cleared", "Locked, waiting")))
 ok("report: report-only mode places NO orders and opens no position",
    rcalls == [] and not any("ENTRY" in l for l in rlines) and os.path.exists(rpath))
 import take_action_report as tar
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 54
+TOTAL = 58
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

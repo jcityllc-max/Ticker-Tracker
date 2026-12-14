@@ -15,7 +15,7 @@ it on the same schedule. Writing is atomic (temp file + rename) so a reload neve
 
 import html
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import take_action_engine as eng
 
@@ -57,6 +57,48 @@ def _trig(row: dict, st: dict, side: str) -> str:
     return f"{'&gt;' if side == 'call' else '&lt;'} {_money(price)}{mark}"
 
 
+def _need(price, target, side) -> str:
+    """'+1.20% to go' style distance from price to a level in the trade's direction."""
+    if not price or target is None:
+        return ""
+    pct = (target / price - 1) * 100 * (1 if side == "call" else -1)
+    return "reached" if pct <= 0 else f"{pct:.2f}% {'up' if side == 'call' else 'down'} to go"
+
+
+def _next_close(now: datetime) -> datetime:
+    return now.replace(second=0, microsecond=0) + timedelta(minutes=5 - now.minute % 5)
+
+
+def lock_status(st: dict, row: dict, now: datetime) -> str:
+    """HTML: locked triggers with their Parabolic Climax, a setup forming, or what is missing."""
+    spot, out = row["live_spot"], []
+    for side in ("call", "put"):
+        t = st.get(f"{side}_lock")
+        if not t:
+            continue
+        sign = "&gt;" if side == "call" else "&lt;"
+        state = "trigger crossed " + f"{t['status_at']:%H:%M}" if t.get("status") == "CROSSED" else _need(spot, t["price"], side)
+        out.append(f"<b class='{side}t'>{side.upper()} LOCKED {sign} {_money(t['price'])}</b> ({t['candle']:%H:%M} candle)"
+                   f"<br>Parabolic Climax <b>{_money(t['climax'])}</b><br><small>trigger: {_e(state)} · climax: "
+                   f"{_e(_need(spot, t['climax'], side))}</small>")
+    for side in ("call", "put"):
+        if st.get(f"{side}_since") and not st.get(f"{side}_lock"):
+            out.append(f"<b>{side.capitalize()} setup forming</b><br><small>locks if the {_next_close(now):%H:%M} candle "
+                       f"closes with it</small>")
+    if out:
+        return "<br>".join(out)
+    d, side = row["dmx"], "call" if spot >= row["vwap"] else "put"
+    need = []
+    if side == "call" and d["dmx_score"] < 50:
+        need.append(f"DMX ≥ +50 (now {d['dmx_score']:+d})")
+    if side == "put" and d["dmx_score"] > -50:
+        need.append(f"DMX ≤ −50 (now {d['dmx_score']:+d})")
+    if not d["adx_expanding"]:
+        need.append("ADX expanding (now regressing)")
+    return (f"No setup<br><small>{side} side ({'above' if side == 'call' else 'below'} VWAP); needs "
+            f"{_e(', '.join(need) or 'a candle close')}</small>")
+
+
 def _status(st: dict, now: datetime) -> str:
     """Session state for a ticker: position held, order pending, action latched."""
     bits = []
@@ -76,7 +118,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Cross Imbalance (MOC / Open Cross)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
-            "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
+            "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
         st = states.get(sym) or {}
@@ -85,7 +127,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
-                       f"<td colspan='9' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td></tr>")
+                       f"<td colspan='10' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         sig = row["signal_code"]
@@ -103,6 +145,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"<td class='muted'>{NO_FEED}</td><td class='muted'>{NO_FEED}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
+            f"<td>{lock_status(st, row, now)}</td>"
             f"<td>Call {_trig(row, st, 'call')}<br>Put {_trig(row, st, 'put')}</td>"
             f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td>"
             f"<td>{_e(hold_text)}</td></tr>")
@@ -112,7 +155,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
 
 def _section2(tickers, states, now, hold_text) -> str:
     head = ("Ticker", "Spot", "9:30 AM Session Anchor VWAP", "VWAP Variance vs Spot", "ADX Spot &amp; Directional Status",
-            "Call Execution Trigger &amp; Climax Exit", "Put Execution Trigger &amp; Climax Exit",
+            "Setup / Lock Status", "Call Execution Trigger &amp; Climax Exit", "Put Execution Trigger &amp; Climax Exit",
             "Bottom Floor (projected low)", "Ceiling (projected high)", "Target Execution Window &amp; Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
@@ -128,13 +171,41 @@ def _section2(tickers, states, now, hold_text) -> str:
             f"<tr class='{_side_class(row['signal_code'])}'><td><b>{_e(sym)}</b></td><td>{_money(spot)}</td>"
             f"<td>{_money(vwap)}</td><td>{spot - vwap:+.2f} ({_pct(spot, vwap)}) "
             f"{'above' if spot >= vwap else 'below'}</td>"
-            f"<td>{_e(d['adx_status'])}<br><small>{direction}</small></td>"
+            f"<td>{_e(d['adx_status'])}<br><small>{direction}</small></td><td>{lock_status(st, row, now)}</td>"
             f"<td>{_trig(row, st, 'call')}<br><small>Climax exit {_money(row['call_tp'])}</small></td>"
             f"<td>{_trig(row, st, 'put')}<br><small>Climax exit {_money(row['put_tp'])}</small></td>"
             f"<td>{_money(row['range_low'])}</td><td>{_money(row['range_high'])}</td>"
             f"<td>{_e(a['execute_window'])}<br><small>{_e(hold_text)}</small></td></tr>")
     out.append("</table>")
     return "\n".join(out)
+
+
+STATUS_TXT = {"ACTIVE": "Locked, waiting for the trigger", "CROSSED": "Trigger crossed",
+              "CLIMAX": "Parabolic Climax reached", "INVALIDATED": "Invalidated (reversal)",
+              "CLEARED": "Cleared"}
+
+
+def _tracking(tickers, states) -> str:
+    rows = []
+    for sym in tickers:
+        st = states.get(sym) or {}
+        spot = (st.get("row") or {}).get("live_spot")
+        for t in st.get("tracked", []):
+            side, up = t["side"], t["side"] == "call"
+            when = f" {t['status_at']:%H:%M}" if t.get("status_at") and t["status"] != "ACTIVE" else ""
+            best = round((t["best"] - t["spot"]) * (1 if up else -1), 2) + 0.0
+            live = t["status"] in ("ACTIVE", "CROSSED")
+            rows.append(
+                f"<tr class='{side}'><td><b>{_e(sym)}</b></td><td>{side.upper()}</td><td>{t['candle']:%H:%M}</td>"
+                f"<td>{_money(t['spot'])}</td><td>{'&gt;' if up else '&lt;'} {_money(t['price'])}</td>"
+                f"<td><b>{_money(t['climax'])}</b></td><td><b>{_e(STATUS_TXT.get(t['status'], t['status']))}{when}</b>"
+                f"{'<br><small>' + _e(t['note']) + '</small>' if t.get('note') else ''}</td>"
+                f"<td>{best:+.2f}</td><td>{_e(_need(spot, t['climax'], side)) if live else '—'}</td></tr>")
+    if not rows:
+        return "<p class='muted'>No trigger has locked today yet.</p>"
+    head = ("Ticker", "Side", "Locked on candle", "Spot at lock", "Locked trigger", "Parabolic Climax (stated at lock)",
+            "Status", "Best move since lock", "Climax distance now")
+    return ("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>")
 
 
 def _section3(tickers, states, now, hold_text) -> str:
@@ -178,6 +249,7 @@ small{color:#5b6475} .muted{color:#8a93a3}
 tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-child,li.put{border-left:4px solid #d64545}
 tr.exit td:first-child,li.exit{border-left:4px solid #e08a00}
 li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
+.callt{color:#1f9d55}.putt{color:#d64545}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 """
 
@@ -201,7 +273,11 @@ data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_
 {_section2(tickers, states, now, hold_text)}
 <h2>3. Active Trigger Execution &amp; Parabolic Exit Summary</h2>
 {_section3(tickers, states, now, hold_text)}
-<div class="note">[LOCKED] = trigger locked after its setup held 5 min. Projected high / low = spot ± the engine's
+<h2>Tracked setups today (trigger lock → Parabolic Climax)</h2>
+{_tracking(tickers, states)}
+<div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
+DMX ±50, ADX expanding); its Parabolic Climax is stated then and tracked. A candle closing back across VWAP with DMX
+past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Imbalance and macro / corporate columns need a data feed Robinhood does not provide.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
