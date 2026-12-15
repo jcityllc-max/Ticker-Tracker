@@ -308,13 +308,21 @@ def run_report_sim(mkt, start, patch=None, **kw):
 
 pages, rlines, rcalls, rpath = run_report_sim(up, at(9, 0), days=1)
 times = [t for t, _ in pages]
-gaps = [(b - a).total_seconds() for a, b in zip(times[:-2], times[1:-1])]
-ok("report: written from 9:15 to 17:00 ET only, every 5 minutes, then stops (1 day)",
-   times and times[0] == at(9, 15) and max(times) <= at(17, 0, 30) and times[-2] >= at(16, 55)
-   and all(300 <= g <= 330 for g in gaps) and 90 <= len(pages) <= 96, (times[:2], times[-2:], len(pages)))
-ok("report: page reloads itself every 5 min and has the three sections", all(
-   'http-equiv="refresh" content="300"' in p and "1. Automated Take Action Report Summary" in p
-   and "2. Live 0DTE Multi-Asset Scalp Matrix" in p and "3. Active Trigger Execution" in p for _, p in pages))
+inside = [t for t in times if at(9, 30) <= t < at(16, 0)]
+gap = lambda ts: [(b - a).total_seconds() for a, b in zip(ts, ts[1:])]
+pre_t = [t for t in times if t < at(9, 30)]
+post_t = [t for t in times if at(16, 0) <= t <= at(16, 59, 59)]
+ok("report: written 9:15-17:00 ET only; every 30 s during market hours, every 5 min before 9:30 and after 16:00",
+   times and times[0] == at(9, 15) and max(times) <= at(17, 0, 30)
+   and all(29 <= g <= 46 for g in gap(inside)) and len(inside) >= 700
+   and all(299 <= g <= 316 for g in gap(pre_t)) and all(299 <= g <= 316 for g in gap(post_t)) and len(post_t) >= 10,
+   (times[:3], inside[:3], post_t[:3], len(inside), len(post_t)))
+ok("report: the page reloads itself every 30 s in market hours, every 5 min outside; three sections on every page",
+   all(('content="30"' if at(9, 30) <= t < at(16, 0) else 'content="300"') in p for t, p in pages)
+   and all("1. Automated Take Action Report Summary" in p and "2. Live 0DTE Multi-Asset Scalp Matrix" in p
+           and "3. Active Trigger Execution" in p for _, p in pages))
+ok("report: console notes 'updated' at most every 5 min (not every 30 s)",
+   0 < sum("updated" in l for l in rlines) <= 100, sum("updated" in l for l in rlines))
 first = pages[0][1]
 ok("report: before 9:30 shows prior close and pre-market price, engine not yet running",
    "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
@@ -380,6 +388,6 @@ ok("action column: Wait shows both projected triggers with their projected Parab
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 68
+TOTAL = 69
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

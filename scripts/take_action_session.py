@@ -1132,14 +1132,17 @@ def catch_up(sym: str, st: dict, bars: list[dict], daily: dict, now: datetime, b
     return n
 
 
+REPORT_ACTIVE_S = 30.0     # report page rewritten every 30 s during market hours (user's request)
 REPORT_START = dtime(9, 15)
 REPORT_END = dtime(17, 0)
 
 
 def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs", "report.html"),
-               every_s: float = 300.0, poll_s: float = 30.0, start: dtime = REPORT_START, end: dtime = REPORT_END,
-               days: int | None = None, out=print, open_browser: bool = True) -> str:
-    """Report only, NO orders: rewrite the HTML report every `every_s` from `start` to `end` ET on
+               every_s: float = 300.0, poll_s: float = 15.0, start: dtime = REPORT_START, end: dtime = REPORT_END,
+               days: int | None = None, out=print, open_browser: bool = True,
+               active_every_s: float = REPORT_ACTIVE_S) -> str:
+    """Report only, NO orders: rewrite the HTML report every `active_every_s` (30 s) during market
+    hours 9:30-16:00 and every `every_s` (5 min) before and after, from `start` to `end` ET on
     weekdays, every day (until Ctrl+C, or `days` sessions). Before 9:30 it shows prior close and the
     pre-market price; from the open the full engine (locks and latches evaluated every `poll_s`);
     after 16:00 the last session values with the after-hours price."""
@@ -1147,9 +1150,9 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
     say = lambda sym, event, msg, **d: out(f"{ex._now():%H:%M:%S}  {sym:<5} {event:<12} {msg}")
     broker = ReportBroker(1, True, say)
     ex.ensure_login()
-    say("-", "REPORT", f"report only, NO orders | {', '.join(tickers)} | every {every_s / 60:g} min, "
-        f"{start:%H:%M}-{end:%H:%M} ET weekdays | {os.path.abspath(path)}")
-    opened, done = False, 0
+    say("-", "REPORT", f"report only, NO orders | {', '.join(tickers)} | every {active_every_s:g} s during market "
+        f"hours, every {every_s / 60:g} min before/after, {start:%H:%M}-{end:%H:%M} ET weekdays | {os.path.abspath(path)}")
+    opened, done, said_at = False, 0, 0.0
     try:
         while days is None or done < days:
             now = ex._now()
@@ -1209,12 +1212,15 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                         step(sym, states[sym], now, spot, bars[sym], d, chains.get(sym, []), broker, say)
                     except Exception as e:
                         say(sym, "ERROR", f"evaluation failed: {e}")
-                if now.timestamp() - last >= every_s:
+                interval = active_every_s if ex.market_open(now) else every_s
+                if now.timestamp() - last >= interval - 0.5:
                     last = now.timestamp()
                     refresh_info(tickers, states, now, info_at, say)
                     if write_report_page(path, tickers, states, now, "report only (no trading)", pre,
-                                         refresh_s=every_s):
-                        say("-", "REPORT", f"updated {path}")
+                                         refresh_s=interval):
+                        if not said_at or now.timestamp() - said_at >= 300:   # console note at most every 5 min
+                            said_at = now.timestamp()
+                            say("-", "REPORT", f"updated {path} (every {interval:g} s)")
                         if open_browser and not opened:
                             opened = True
                             try:

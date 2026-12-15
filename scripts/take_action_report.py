@@ -352,6 +352,11 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 """
 
 
+def _every(sec) -> str:
+    sec = int(sec)
+    return f"{sec // 60} min" if sec >= 60 and sec % 60 == 0 else f"{sec} s"
+
+
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
                 hold_text: str = "", refresh_s: int = REFRESH_S) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
@@ -363,7 +368,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <meta http-equiv="refresh" content="{int(refresh_s)}">
 <title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style></head><body>
 <h1>Automated Take Action Report</h1>
-<div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M %p} ET</b> · next refresh in {int(refresh_s) // 60} min ·
+<div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
 data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text)}

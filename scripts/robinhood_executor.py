@@ -8,7 +8,7 @@ Run from a terminal against a commands file:
     python3 scripts/robinhood_executor.py --setup-phone              # create the private ntfy topics for phone approvals
     python3 scripts/robinhood_executor.py --check-live               # login + account + phone round trip, NO orders
     python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on your phone
-    python3 scripts/robinhood_executor.py --report       # report page every 5 min, 9:15 AM-5 PM ET, NO orders
+    python3 scripts/robinhood_executor.py --report       # report page every 30 s in market hours (5 min outside), 9:15 AM-5 PM ET, NO orders
     python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # starter-rules paper trading (ADX/VWAP/EMA/volume), NO orders
     python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
@@ -1141,8 +1141,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="--take-action: trade SHARES on call signals instead of options (stock exit schedule)")
     parser.add_argument("--report", action="store_true",
                         help="report only, NO orders: three-section Take Action report as a web page, rewritten every "
-                             "--report-every minutes from 9:15 AM to 5:00 PM ET on weekdays (watchlist or --tickers)")
-    parser.add_argument("--report-every", type=float, default=5.0, help="--report: minutes between updates (default 5)")
+                             "--report-active seconds during market hours and every --report-every minutes before/after, from "
+                             "9:15 AM to 5:00 PM ET on weekdays (watchlist or --tickers)")
+    parser.add_argument("--report-every", type=float, default=5.0,
+                        help="--report: minutes between updates before 9:30 and after 16:00 (default 5)")
+    parser.add_argument("--report-active", type=float, default=30.0,
+                        help="--report: seconds between updates 9:30-16:00 (default 30, minimum 15)")
     parser.add_argument("--report-file", default=os.path.join("logs", "report.html"), help="--report: output page")
     parser.add_argument("--no-browser", action="store_true", help="--report: do not open the page in a browser")
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
@@ -1159,6 +1163,7 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--report places no orders; run it on its own (paper/live sessions write logs/report.html too)")
         import take_action_session  # needs pandas/numpy
         take_action_session.run_report(args.tickers, path=args.report_file, every_s=args.report_every * 60,
+                                       active_every_s=max(args.report_active, 15.0),
                                        open_browser=not args.no_browser)
         return 0
     if args.take_action and not (args.paper or args.live):

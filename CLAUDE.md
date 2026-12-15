@@ -33,7 +33,7 @@ python3 scripts/robinhood_executor.py --check-live       # login + account + pho
 python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on the phone
 python3 scripts/robinhood_executor.py --paper --take-action --stock --tickers TSLA   # STOCK mode: shares on call signals, NO orders
 python3 scripts/robinhood_executor.py --live --take-action --stock --tickers TSLA    # STOCK mode, REAL share orders
-python3 scripts/robinhood_executor.py --report           # REPORT page (logs/report.html) every 5 min, 9:15-17:00 ET weekdays, NO orders
+python3 scripts/robinhood_executor.py --report           # REPORT page (logs/report.html) every 30 s 9:30-16:00, every 5 min 9:15-9:30 / 16:00-17:00 ET weekdays, NO orders
 python3 scripts/robinhood_executor.py --report --tickers TSLA META --report-every 5 --no-browser
 python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading, NO orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA --nearest-expiry --max-hold 600 --max-trades 3
@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `68/68 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `69/69 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -150,7 +150,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   Wait; an invalidated lock -> "Reversal Detected (Call -> Put)" + Wait, no climax; Wait only when
   no trigger is locked, and then shows the lean (side of VWAP) and both directions' projected
   trigger + projected Parabolic Climax, marked "not locked" (user's request). `--report` (`run_report`) is report-only (`ReportBroker`
-  blocks every entry; places NO orders), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
+  blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
+  `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
+  every 5 min before/after (user's request), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session (started late or after the close, `catch_up` first replays today's completed candles
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
