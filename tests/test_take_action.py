@@ -223,6 +223,33 @@ ok("flow: a late start says so; nothing before 9:30", of.summary(stl2, None)["op
    and (of.update_flow(tas.new_state(), ch(100.0, 1.0, 1.0), 100.0, at(9, 20)) or True)
    and "flow" not in (lambda x: (of.update_flow(x, ch(100.0, 1.0, 1.0), 100.0, at(9, 20)), x)[1])(tas.new_state()))
 
+# ---------------------------------------------------------------- directional skew (user's request)
+import skew as sk
+stf["pcr"] = {"day": at(9, 0).date(), "open": {"ratio": 1.2, "t": at(9, 36)}, "now": {"ratio": 0.9, "t": at(9, 55)}}
+vs = sk.votes(stf)
+ok("skew: options-flow votes (flow, put/call change, net delta, IV skew, new strikes); price clues are not votes",
+   [k for k, _, _ in vs] == ["flow", "p/c", "delta", "iv skew", "strikes"]
+   and dict((k, v) for k, v, _ in vs) == {"flow": 1, "p/c": 1, "delta": 1, "iv skew": 1, "strikes": 1}, vs)
+ok("skew: label shows side, strength and the vote count",
+   sk.label(5, 5) == "Bullish skew (+5 of 5)" and sk.label(-2, 5) == "Bearish lean (-2 of 5)"
+   and sk.label(1, 4) == "Bullish (+1 of 4)" and sk.label(0, 0) == "waiting for options data")
+sth = tas.new_state(); sth["flow"] = stf["flow"]; sth["pcr"] = stf["pcr"]
+taken = [sk.record(sth, at(10, m, sec), px) for m, sec, px in
+         ((0, 5, 100.0), (0, 40, 100.5), (3, 0, 99.0), (5, 5, 101.0), (10, 5, 100.0), (15, 5, 102.0), (20, 5, 99.0))]
+ok("skew: one reading per 5-minute slot", [r is not None for r in taken] == [True, False, False, True, True, True, True]
+   and [r["t"] for r in sth["skew_hist"]] == [at(10, 0), at(10, 5), at(10, 10), at(10, 15), at(10, 20)])
+ok("skew: scorecard checks each strong reading 15 min later (+5 at 100 -> 102 right; at 101 -> 99 wrong)",
+   sk.scoreboard(sth) == (1, 2), sk.scoreboard(sth))
+tmpd = tempfile.mkdtemp()
+sk.log_reading(tmpd, "TSLA", sth["skew_hist"][0])
+lg = open(os.path.join(tmpd, "skew_2026-12-09.jsonl")).read()
+ok("skew: every reading is logged to logs/skew_<date>.jsonl for measuring the hit rate over weeks",
+   '"sym": "TSLA"' in lg and '"score": 5' in lg and '"flow": 1' in lg, lg)
+shh = tar_.skew_html(sth, {"gamma": {"gamma_state": "Negative Gamma", "zero_gamma_level": 98.0}})
+ok("skew: column shows the label, each vote, run/stall context and today's scorecard",
+   "Bullish skew (+5 of 5)" in shh and "▲" in shh and "zero gamma $98.00" in shh and "call wall $105" in shh
+   and "Scorecard today: right 1 of 2 (50%)" in shh, shh)
+
 # ---------------------------------------------------------------- full paper session
 
 summ, lines, calls = run_session(up, at(9, 25))
@@ -455,7 +482,8 @@ ok("report: before 9:30 shows prior close and pre-market price, engine not yet r
    "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
 mid = [p for t, p in pages if at(10, 0) <= t <= at(10, 50)]
 ok("report: in session shows VWAP, triggers with climax exits, projected floor/ceiling, no invented imbalance/news",
-   mid and all("Climax exit $" in p and "VWAP" in p and "(no Robinhood feed)" in p and "Monitoring FOMC" not in p
+   mid and all("Climax exit $" in p and "VWAP" in p and "Directional Skew (options flow)" in p and "Cross Imbalance" not in p
+                    and "Monitoring FOMC" not in p
                for p in mid), mid[:1])
 ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
    any("[LOCKED]" in p and "Buy Call &gt;" in p.split("3. Active Trigger")[1] for _, p in pages))
@@ -568,9 +596,12 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call " in nw and "class='pcr'" in nw and ("open 09:3" in nw or "started late" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
+ok("report: Directional Skew column filled from options flow in a session",
+   "Directional Skew (options flow)" in nw and ("skew (" in nw or "lean (" in nw or "Neutral (" in nw or "Bullish (" in nw
+   or "Bearish (" in nw), re.sub(r"<[^>]+>", " ", nw[nw.find("Directional Skew"):])[:300])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 100
+TOTAL = 108
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

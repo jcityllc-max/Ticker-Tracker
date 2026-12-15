@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 
 import take_action_engine as eng
 import options_flow as oflow
+import skew
 
 REFRESH_S = 300
 NO_FEED = "n/a (no Robinhood feed)"
@@ -210,6 +211,25 @@ def _flow(tickers, states) -> str:
     return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
 
+def skew_html(st: dict, row: dict | None) -> str:
+    """Directional Skew column (user's request; replaces the imbalance column): options-flow votes,
+    what can make a move run or stall, and today's live scorecard."""
+    v = skew.votes(st)
+    score = sum(x[1] for x in v)
+    cls = "callt" if score >= 2 else "putt" if score <= -2 else ""
+    out = [f"<b class='{cls}'>{_e(skew.label(score, len(v)))}</b>"]
+    out += [f"<small>{'▲' if s > 0 else '▼' if s < 0 else '·'} {_e(txt)}</small>" for _, s, txt in v]
+    out += [f"<small class='muted'>{_e(c)}</small>" for c in skew.context(st, row)]
+    right, n = skew.scoreboard(st)
+    if n:
+        out.append(f"<small><b>Scorecard today: right {right} of {n} ({100 * right / n:.0f}%)</b> "
+                   f"{skew.SKEW_HORIZON_MIN} min later</small>")
+    elif v:
+        out.append(f"<small class='muted'>scorecard: readings at ±{skew.SKEW_MIN_SCORE} or more are checked "
+                   f"{skew.SKEW_HORIZON_MIN} min later</small>")
+    return "<br>".join(out)
+
+
 def macro_html(macro: dict | None, now: datetime) -> str:
     """FRED macro calendar lines: today's major releases, then the next one (information only)."""
     if macro is None:
@@ -352,7 +372,7 @@ def _status(st: dict, now: datetime) -> str:
 
 def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
-            "DMX State &amp; Score / ADX Status &amp; Vol", "Cross Imbalance (MOC / Open Cross)",
+            "DMX State &amp; Score / ADX Status &amp; Vol", "Directional Skew (options flow)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -379,7 +399,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='muted'>{NO_FEED}</td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td>{skew_html(st, row)}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -531,7 +551,10 @@ for 2 straight minutes kills a lock (back to Wait). A candle closing back across
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
 releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a
-data feed Robinhood does not provide.
+data feed Robinhood does not provide, so the Directional Skew column
+uses Robinhood options flow instead (votes: flow lean, put/call change, net delta, IV skew, where new strikes are
+bought); its scorecard checks each reading 15 min later. Price-based clues were a coin flip in a 2-week backtest and
+are not votes.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """

@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `100/100 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `108/108 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -185,11 +185,18 @@ days and take several minutes; run them in the background. Add a test to the fak
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
   ratio, premium and delta to agree. Information only, never used for signals.
+  DIRECTIONAL SKEW column (user's request, `scripts/skew.py`; replaced the imbalance column):
+  votes from options flow only (flow lean, put/call change since open, net delta since open, ATM
+  put-call IV gap change, where new strike volume goes), plus context (gamma state, room to the
+  walls). A 2-week backtest found price clues (VWAP, DMX, up/down volume) a coin flip (46-50%) at
+  15-30 min, so they are NOT votes. `record` takes one reading per 5-min slot, `scoreboard` checks
+  readings at |score| >= 2 15 min later (shown as today's scorecard), `log_reading` appends to
+  `logs/skew_<date>.jsonl` so the real hit rate can be measured before anyone relies on it.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show
   "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
-  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)"); NYSE sells real-time
+  MOC / opening-cross imbalance feed (that column became Directional Skew); NYSE sells real-time
   imbalances only through vendors (e.g. Databento) and offers a free per-symbol HISTORY lookup only. Macro calendar (user's
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
