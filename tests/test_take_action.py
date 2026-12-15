@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "scripts"))
 os.environ.update(RH_USERNAME="u", RH_PASSWORD="p")
+os.environ.pop("FRED_API_KEY", None)  # report tests run without a macro key
 
 import robinhood_executor as ex
 import ta_signals as ta
@@ -361,7 +362,7 @@ nw = mid_pages[-1][1]
 ok("report: Robinhood earnings date and the 2 newest headlines in the driver column (escaped, only http links)",
    "Earnings in 1 day</b>: Thu Dec 10 (after the close)" in nw and "&lt;b&gt;rallies&lt;/b&gt;" in nw
    and "Reuters · " in nw and "Older story" in nw and "Oldest story" not in nw and "javascript:" not in nw
-   and "Macro calendar: not connected" in nw, nw[nw.find("Earnings"):][:300] if "Earnings" in nw else nw[:200])
+   and "Macro calendar: add FRED_API_KEY to .env" in nw, nw[nw.find("Earnings"):][:300] if "Earnings" in nw else nw[:200])
 def broken(rh):
     rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
     rh.stocks.get_earnings = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
@@ -369,6 +370,55 @@ bp, bl, bc, _ = run_report_sim(up, at(15, 50), patch=broken, days=1)
 ok("report: a news/earnings failure shows 'unavailable' and the report keeps updating",
    len(bp) >= 3 and "news unavailable" in bp[-1][1] and "earnings unavailable" in bp[-1][1] and bc == [])
 import take_action_report as tar
+# ---- FRED macro calendar (user's own key; information only)
+D = lambda d: f"2026-12-{d:02d}"
+fred = {"release_dates": [
+    {"release_name": "Consumer Price Index", "date": D(9)},
+    {"release_name": "Unemployment Insurance Weekly Claims Report", "date": D(9)},
+    {"release_name": "Some Regional Survey", "date": D(9)},
+    {"release_name": "Consumer Price Index", "date": D(9)},           # duplicate listing
+    {"release_name": "FOMC Press Release", "date": D(10)},
+    {"release_name": "Employment Situation", "date": D(8)},           # in the past
+    {"release_name": "Job Openings and Labor Turnover Survey", "date": D(11)}]}
+seen_params = {}
+def fake_get(url, params):
+    seen_params.update(params); return fred
+mac = tas.fetch_macro(at(9, 0).date(), "SECRETKEY123", get=fake_get)
+ok("macro: FRED major releases only, today onward, de-duplicated, sorted, with usual release times",
+   [(e["date"].day, e["label"], e["time"]) for e in mac] == [(9, "CPI inflation", "8:30 AM"), (9, "Jobless claims", "8:30 AM"),
+   (10, "FOMC rate decision", "2:00 PM"), (11, "JOLTS job openings", "10:00 AM")]
+   and seen_params.get("realtime_start") == "2026-12-09" and seen_params.get("realtime_end") == "2026-12-16", mac)
+def leaky(url, params):
+    raise ConnectionError(f"HTTPSConnectionPool: {url}?api_key={params['api_key']} timed out")
+try:
+    tas.fetch_macro(at(9, 0).date(), "SECRETKEY123", get=leaky); err = ""
+except Exception as e:
+    err = str(e)
+ok("macro: a failure never echoes the FRED key", err and "SECRETKEY123" not in err and "api_key" not in err, err)
+mh = tar.macro_html({"events": mac}, at(9, 0))
+ok("macro: driver column shows today's releases and the next one",
+   "MACRO TODAY</b>: CPI inflation 8:30 AM · Jobless claims 8:30 AM" in mh
+   and "Next macro: FOMC rate decision Thu Dec 10 2:00 PM" in mh, mh)
+mh2 = tar.macro_html({"events": mac[2:]}, at(9, 0))
+ok("macro: a quiet day says so and still shows the next release",
+   "no major US releases" in mh2 and "Next macro: FOMC rate decision" in mh2, mh2)
+calls_m, said_m, sts = [], [], {"AAA": tas.new_state(), "BBB": tas.new_state()}
+orig_fetch = tas.fetch_macro
+def flaky(today, key, get=None):
+    calls_m.append(key)
+    if len(calls_m) == 1:
+        raise RuntimeError("FRED HTTP 500")
+    return mac
+tas.fetch_macro = flaky
+os.environ["FRED_API_KEY"] = "SECRETKEY123"
+ia = {}
+st_say = lambda *a: said_m.append(" ".join(map(str, a)))
+for m in (0, 5, 15, 30):
+    tas.refresh_info(["AAA", "BBB"], sts, at(9, 15 + m), ia, st_say)
+os.environ.pop("FRED_API_KEY"); tas.fetch_macro = orig_fetch
+ok("macro: fetched once for all tickers, retried after 15 min on failure, then once a day",
+   len(calls_m) == 2 and sts["AAA"]["info"]["macro"] is sts["BBB"]["info"]["macro"]
+   and sts["AAA"]["info"]["macro"].get("events") == mac and not any("SECRETKEY123" in l for l in said_m), (calls_m, said_m))
 av = lambda st, **r: tar.action_view(st, dict({"signal_code": "WAIT", "live_spot": 668.0, "vwap": 667.0, "call_trigger": 680.0,
     "put_trigger": 664.0, "call_tp": 690.0, "put_tp": 650.0,
     "action_md": "⏸️ **Wait** *(Delayed: Put | Trapped between Put < $664.00 and Call > $680.00)*"}, **r), at(12, 10))[0]
@@ -399,6 +449,6 @@ pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"s
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 72
+TOTAL = 77
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

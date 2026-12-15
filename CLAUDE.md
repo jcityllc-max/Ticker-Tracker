@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `72/72 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `77/77 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -75,7 +75,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   close vs session VWAP, EMA 9 vs 21, +DI vs -DI, volume >= 1.5x 20-bar average, TP 1.5x ATR(14),
   stop 1x ATR(14), 5-minute bars. Don't change them without being asked; propose changes instead.
 - **Never commit or print credentials.** Login comes from env vars `RH_USERNAME`, `RH_PASSWORD`,
-  `RH_TOTP_SECRET`, which `main()` loads from the repo-root `.env` (`load_env_file`; shell values
+  `RH_TOTP_SECRET` (plus the optional `FRED_API_KEY`), which `main()` loads from the repo-root `.env` (`load_env_file`; shell values
   win; see `.env.example`). `--setup-phone` writes `NTFY_TOPIC` / `NTFY_REPLY_TOPIC` into `.env`. `.env`, `*.pickle` session files, and the generated
   `signals/latest_commands.json` are gitignored. Ask the user to enter secrets through a secure
   form or their own environment, never in chat.
@@ -164,8 +164,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show
   "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
-  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)") and no macro calendar
-  (planned: FRED with the user's own free key). Never show the engine's placeholder driver text
+  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)"). Macro calendar (user's
+  request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
+  (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
+  major US releases in `MACRO_RELEASES` (FRED gives dates only; times shown are the usual ET
+  release times); the column shows today's releases and the next one. No key -> "add
+  FRED_API_KEY to .env". The key must never appear in a log line, an error or the page (request
+  errors are replaced by a generic message). Never show the engine's placeholder driver text
   as if it were data. The user's example uses
   a newer "3-Regime" engine (S_t) that was pasted truncated and is not implemented.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the

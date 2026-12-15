@@ -64,6 +64,25 @@ HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
 CHAIN_REFRESH_S = 300
 NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
 NEWS_ITEMS = 2
+# Macro calendar (user's request): FRED release dates with the user's own free key (FRED_API_KEY in
+# .env), fetched once a day (retried every NEWS_REFRESH_S after a failure). Information only.
+FRED_URL = "https://api.stlouisfed.org/fred/releases/dates"
+MACRO_DAYS_AHEAD = 7
+# (text in FRED's release name, label shown, usual release time ET; FRED gives dates, not times)
+MACRO_RELEASES = [
+    ("FOMC", "FOMC rate decision", "2:00 PM"),
+    ("Consumer Price Index", "CPI inflation", "8:30 AM"),
+    ("Employment Situation", "Jobs report", "8:30 AM"),
+    ("Personal Income and Outlays", "PCE inflation", "8:30 AM"),
+    ("Producer Price Index", "PPI inflation", "8:30 AM"),
+    ("Gross Domestic Product", "GDP", "8:30 AM"),
+    ("Advance Monthly Sales for Retail", "Retail sales", "8:30 AM"),
+    ("Unemployment Insurance Weekly Claims", "Jobless claims", "8:30 AM"),
+    ("New Residential Construction", "Housing starts", "8:30 AM"),
+    ("Industrial Production", "Industrial production", "9:15 AM"),
+    ("Job Openings and Labor Turnover", "JOLTS job openings", "10:00 AM"),
+    ("Surveys of Consumers", "Consumer sentiment", "10:00 AM"),
+]
 CHAIN_STRIKE_PCT = 0.08     # strikes within +/-8% of spot feed the GEX calculation
 BAR_REFRESH_S = 20
 MIN_BARS = 30
@@ -230,11 +249,64 @@ def fetch_earnings(sym: str, today) -> dict | None:
     return min(upcoming, key=lambda d: d["date"]) if upcoming else None
 
 
+def _http_get_json(url: str, params: dict) -> dict:
+    import requests  # installed with robin_stocks
+    r = requests.get(url, params=params, timeout=10)
+    if r.status_code != 200:
+        raise RuntimeError(f"FRED HTTP {r.status_code}")  # never include the URL: it holds the key
+    return r.json()
+
+
+def fetch_macro(today, key: str, get=None) -> list[dict]:
+    """Major US macro releases from FRED, today through MACRO_DAYS_AHEAD days:
+    [{'date', 'label', 'time'}], soonest first. Raises on failure with a message free of the key."""
+    get = get or _http_get_json
+    params = {"api_key": key, "file_type": "json", "realtime_start": f"{today:%Y-%m-%d}",
+              "realtime_end": f"{today + timedelta(days=MACRO_DAYS_AHEAD):%Y-%m-%d}",
+              "include_release_dates_with_no_data": "true", "order_by": "release_date",
+              "sort_order": "asc", "limit": 1000}
+    try:
+        data = get(FRED_URL, params)
+    except Exception as e:  # a library error can echo the request URL (with the key): drop its text
+        raise RuntimeError(str(e) if str(e).startswith("FRED HTTP") else f"FRED request failed ({type(e).__name__})") from None
+    events, seen = [], set()
+    for r in (data or {}).get("release_dates") or []:
+        name = str(r.get("release_name") or "")
+        try:
+            d = datetime.strptime(str(r.get("date"))[:10], "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        for needle, label, when in MACRO_RELEASES:
+            if needle.lower() in name.lower() and (d, label) not in seen and d >= today:
+                seen.add((d, label))
+                events.append({"date": d, "label": label, "time": when})
+                break
+    order = {lbl: i for i, (_, lbl, _) in enumerate(MACRO_RELEASES)}
+    return sorted(events, key=lambda e: (e["date"], datetime.strptime(e["time"], "%I:%M %p").time(), order[e["label"]]))
+
+
 def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict, say) -> None:
-    """News every NEWS_REFRESH_S, earnings once a day, into st['info']. Never raises."""
+    """News every NEWS_REFRESH_S, earnings and the FRED macro calendar once a day, into st['info'].
+    Never raises."""
+    m_day, m_at = info_at.get("macro_day"), info_at.get("macro_at", 0.0)
+    if m_day != now.date() and now.timestamp() - m_at >= NEWS_REFRESH_S:
+        info_at["macro_at"] = now.timestamp()
+        key = os.environ.get("FRED_API_KEY", "").strip()
+        if not key:
+            info_at["macro"] = {"error": "no key"}
+            info_at["macro_day"] = now.date()
+        else:
+            try:
+                info_at["macro"] = {"events": fetch_macro(now.date(), key)}
+                info_at["macro_day"] = now.date()
+            except Exception as e:
+                info_at["macro"] = {"error": str(e)[:80]}  # retried after NEWS_REFRESH_S
+                say("-", "MACRO", f"macro calendar unavailable: {str(e)[:80]}")
     for sym in tickers:
         st = states[sym]
         info = st.setdefault("info", {})
+        if "macro" in info_at:
+            info["macro"] = info_at["macro"]
         if now.timestamp() - info_at.get(("news", sym), 0.0) >= NEWS_REFRESH_S:
             info_at[("news", sym)] = now.timestamp()
             try:

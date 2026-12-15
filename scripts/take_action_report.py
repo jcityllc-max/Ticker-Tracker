@@ -8,8 +8,8 @@ Three sections, like the user's report:
  3. Active Trigger Execution & Parabolic Exit Summary (bullets for tickers with something live)
 
 Data comes from Robinhood (quotes, 5-min bars, daily bars, option-chain gamma / open interest).
-Robinhood has no news, macro or opening / closing imbalance feed: those cells say so instead of
-showing invented values. The page reloads itself every REFRESH_S seconds; the program rewrites
+Earnings and headlines come from Robinhood, the macro calendar from FRED (user's own key). There is
+no opening / closing imbalance feed: that cell says so instead of showing invented values. The page reloads itself every REFRESH_S seconds; the program rewrites
 it on the same schedule. Writing is atomic (temp file + rename) so a reload never sees half a page.
 """
 
@@ -112,8 +112,30 @@ def driver_cell(st: dict, now: datetime) -> str:
         parts.append("<span class='muted'>news unavailable</span>")
     elif "news" in info and not info.get("news"):
         parts.append("<span class='muted'>no recent headlines</span>")
-    parts.append("<small class='muted'>Macro calendar: not connected</small>")
+    parts.append(macro_html(info.get("macro"), now))
     return "<br>".join(parts)
+
+
+def macro_html(macro: dict | None, now: datetime) -> str:
+    """FRED macro calendar lines: today's major releases, then the next one (information only)."""
+    if macro is None:
+        return "<small class='muted'>macro calendar loading…</small>"
+    if macro.get("error") == "no key":
+        return "<small class='muted'>Macro calendar: add FRED_API_KEY to .env</small>"
+    if macro.get("error"):
+        return "<small class='muted'>macro calendar unavailable</small>"
+    events = macro.get("events") or []
+    today = [e for e in events if e["date"] == now.date()]
+    later = [e for e in events if e["date"] > now.date()]
+    out = []
+    if today:
+        out.append("<b class='earn'>MACRO TODAY</b>: " + " · ".join(f"{_e(e['label'])} {e['time']}" for e in today))
+    else:
+        out.append("<small>Macro today: no major US releases</small>")
+    if later:
+        n = later[0]
+        out.append(f"<small>Next macro: {_e(n['label'])} {n['date']:%a %b %d} {n['time']}</small>")
+    return "<br>".join(out)
 
 
 def lock_status(st: dict, row: dict, now: datetime) -> str:
@@ -396,8 +418,9 @@ data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
 DMX ±50, ADX expanding); its Parabolic Climax is stated then and tracked. A candle closing back across VWAP with DMX
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
-ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min; information only, never
-used for signals). Imbalance and the macro calendar need data feeds Robinhood does not provide.
+ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
+releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a
+data feed Robinhood does not provide.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """
