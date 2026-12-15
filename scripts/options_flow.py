@@ -23,8 +23,6 @@ FLOW_OPEN = dtime(9, 35)      # opening snapshot: first one from 9:35 (5 minutes
 FLOW_LATE = dtime(9, 45)      # a first snapshot after this is labelled as a late start
 FLOW_KEEP = 16                # snapshots kept per ticker (with 2-min refreshes: about 30 minutes)
 LEAN_PCR = (0.8, 1.25)        # window put/call below / above this = call / put leaning
-PCR_TURN_MIN = 15             # put/call direction over the last 15 min vs its direction since the open
-PCR_STEP = 0.03               # put/call moves smaller than this = steady
 VOI_EDGE = 1.2                # call vol/OI vs put vol/OI: >= 1.2x bullish (green), <= 1/1.2 bearish (red)
 
 
@@ -124,31 +122,6 @@ def lean(w: dict | None) -> str:
     calls = w["pcr"] < LEAN_PCR[0] and w["cprem"] > w["pprem"] and w["delta"] > 0
     puts = w["pcr"] > LEAN_PCR[1] and w["pprem"] > w["cprem"] and w["delta"] < 0
     return "Calls (bullish flow)" if calls else "Puts (bearish / hedging flow)" if puts else "Mixed"
-
-
-def pcr_trend(p: dict) -> dict | None:
-    """Put/call since the open and whether it is steady or changing direction (user's request).
-    since = now - open; recent = now - the reading PCR_TURN_MIN minutes ago. A move under PCR_STEP
-    is flat. 'steady' = both flat; 'continuing' = recent moves the same way as since-open (or since
-    is flat); 'turning' = recent moves against the since-open direction."""
-    if not p or not p.get("now") or not p.get("open"):
-        return None
-    now, op = p["now"], p["open"]
-    since = now["ratio"] - op["ratio"]
-    h = p.get("hist") or []
-    target = now["t"] - timedelta(minutes=PCR_TURN_MIN)
-    past = [r for t, r in h if t <= target and t >= op["t"]]
-    recent = now["ratio"] - (past[-1] if past else op["ratio"])
-    sgn = lambda x: 0 if abs(x) < PCR_STEP else (1 if x > 0 else -1)
-    s, r = sgn(since), sgn(recent)
-    if r == 0:
-        state = "steady"
-    elif s == 0 or s == r:
-        state = "continuing"
-    else:
-        state = "turning"
-    return {"open": op["ratio"], "now": now["ratio"], "since": since, "recent": recent,
-            "dir": r, "state": state}
 
 
 def voi_reading(r: dict | None) -> dict | None:

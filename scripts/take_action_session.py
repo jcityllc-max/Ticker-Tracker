@@ -79,7 +79,7 @@ HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
 CHAIN_REFRESH_S = 120     # option chain (gamma, put/call, options flow) every 2 min
 PCR_OPEN = dtime(9, 35)     # put/call ratio "opening bell" value: first reading from 9:35
 PCR_LATE = dtime(9, 45)     # a first reading after this is labelled as a late start
-PCR_HIST_KEEP = 40          # put/call readings kept (to tell steady vs turning over the last ~15 min)
+PCR_HIST_KEEP = 40          # put/call readings kept (the report shows the previous one as 'last check')
 NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
 NEWS_ITEMS = 2
 # Macro calendar (user's request): FRED release dates with the user's own free key (FRED_API_KEY in

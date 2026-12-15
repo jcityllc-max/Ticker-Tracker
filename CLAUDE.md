@@ -172,15 +172,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
   last session values + after-hours price after 16:00. Paper/live sessions also write
   `logs/report.html` every `table_every_s`; a report failure must never stop a session.
-  Put/Call block (user's request, trimmed; `update_pcr` / `pcr_html`): under the DMX state, set 2pt
-  apart (`.pcr`): today's put/call volume ratio on the fetched chain (nearest expiry, strikes within
-  `CHAIN_STRIKE_PCT`, refreshed every `CHAIN_REFRESH_S`) as opening value -> now (change), and
-  whether it is steady / continuing (puts building, calls gaining) / turning, by comparing the last
-  `PCR_TURN_MIN` = 15 min with the move since the open (`options_flow.pcr_trend`, flat under
-  `PCR_STEP` 0.03). Opening value = first reading from `PCR_OPEN` 9:35 (later start says "late
-  start"). Plus a vol/OI dot (`voi_reading`): call volume / call OI vs put volume / put OI, green
-  (bullish) at >= `VOI_EDGE` 1.2x, red (bearish) at <= 1/1.2, gray otherwise. No last-15-min ratio
-  line and no OI ratio line (user found it too much). Kept after the close.
+  Put/Call block (user's format; `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
+  (`.pcr`), one line: `puts/calls = ratio · last check <previous reading> · from open <change>` on
+  today's volume of the fetched chain (nearest expiry, strikes within `CHAIN_STRIKE_PCT`, refreshed
+  every `CHAIN_REFRESH_S`). Opening value = first reading from `PCR_OPEN` 9:35 (a later start uses
+  its first reading; no late-start text). Plus a vol/OI dot (`options_flow.voi_reading`): call
+  volume / call OI vs put volume / put OI, green (bullish) at >= `VOI_EDGE` 1.2x, red (bearish) at
+  <= 1/1.2, gray otherwise. The user asked to purge late-start text, steady / turning arrows and the
+  last-15-min change. Kept after the close.
   OPTIONS FLOW (user's request, `scripts/options_flow.py`, report section 4): chain snapshots every
   `CHAIN_REFRESH_S` = 120 s (`update_flow`; rows carry vol, oi, mark, signed delta via `_num` -
   `ex._price` drops negatives - and IV). Differences between snapshots = what traded: put/call

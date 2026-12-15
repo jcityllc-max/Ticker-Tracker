@@ -124,25 +124,17 @@ def _k(n: float) -> str:
 
 
 def pcr_html(st: dict) -> str:
-    """Put/call block under the DMX state (user's request, trimmed): value at the opening bell ->
-    now with its change, whether it is steady, continuing or turning, and the volume / open-interest
-    dot (green bullish, red bearish, gray no clear lean)."""
+    """Put/call block under the DMX state (user's format): puts/calls = ratio, the previous reading
+    (last check), the change from the opening value, and the volume / open-interest dot (green
+    bullish, red bearish, gray no clear lean)."""
     p = st.get("pcr")
     if not p or not p.get("now"):
         return "<div class='pcr'><small class='muted'>Put/Call: waiting for option volume</small></div>"
-    n, out = p["now"], []
-    tr = oflow.pcr_trend(p)
-    if tr:
-        o = p["open"]
-        since = f"first {o['t']:%H:%M} (late start)" if o.get("late") else "open"
-        arrow = {1: "▲", -1: "▼", 0: "▶"}[tr["dir"]]
-        state = {"steady": "steady",
-                 "continuing": "puts building" if tr["dir"] > 0 else "calls gaining",
-                 "turning": "turning up (toward puts)" if tr["dir"] > 0 else "turning down (toward calls)"}[tr["state"]]
-        out.append(f"<b>Put/Call</b> {since} {tr['open']:.2f} → <b>{tr['now']:.2f}</b> ({tr['since']:+.2f}) "
-                   f"<small>{arrow} {state}, last {oflow.PCR_TURN_MIN} min {tr['recent']:+.2f}</small>")
-    else:
-        out.append(f"<b>Put/Call {n['ratio']:.2f}</b> <small class='muted'>opening value set at 9:35</small>")
+    n, h, o = p["now"], p.get("hist") or [], p.get("open")
+    prev = f"{h[-2][1]:.2f}" if len(h) >= 2 else "-"
+    since = f"{n['ratio'] - o['ratio']:+.2f}" if o else "set at 9:35"
+    out = [f"<b>Put/Call</b> {_k(n['pv'])}/{_k(n['cv'])} = <b>{n['ratio']:.2f}</b> · last check {prev} · "
+           f"from open {since}"]
     v = oflow.voi_reading(n)
     if v:
         tip = {"green": "bullish", "red": "bearish", "gray": "no clear lean"}[v["dot"]]

@@ -176,27 +176,20 @@ tas.update_pcr(stp, cr(300.0, 200.0), at(9, 31))
 tas.update_pcr(stp, cr(600.0, 500.0), at(9, 36))
 tas.update_pcr(stp, cr(900.0, 1500.0), at(11, 0))
 ph = tar_.pcr_html(stp)
-ok("pcr: opening value is the first reading from 9:35; shows the change and the flow",
-   stp["pcr"]["open"]["t"] == at(9, 36) and "open 1.20 → <b>0.60</b> (-0.60)" in ph
-   and "calls gaining" in ph and "class='pcr'" in ph and "flow:" not in ph and "open-interest" not in ph, ph)
+ok("pcr: user's format puts/calls = ratio · last check · from open (opening value = first reading from 9:35)",
+   stp["pcr"]["open"]["t"] == at(9, 36) and "900/1.5K = <b>0.60</b> · last check 1.20 · from open -0.60" in ph
+   and "class='pcr'" in ph and "late start" not in ph and "steady" not in ph and "last 15 min" not in ph, ph)
 ok("pcr: vol/OI dot green when calls trade 1.2x their open interest vs puts (bullish)",
    "class='dot green'" in ph and "Vol/OI calls 1.50 · puts 1.00" in ph, ph)
 stl = tas.new_state()
 tas.update_pcr(stl, cr(500.0, 1000.0), at(13, 0)); tas.update_pcr(stl, cr(900.0, 1000.0), at(13, 5))
 pl = tar_.pcr_html(stl)
-ok("pcr: a late start uses its first reading and says so; puts building = hedging flow",
-   "first 13:00 (late start) 0.50 → <b>0.90</b> (+0.40)" in pl and "puts building" in pl
+ok("pcr: a late start uses its first reading as the opening value (no late-start text)",
+   "900/1.0K = <b>0.90</b> · last check 0.50 · from open +0.40" in pl and "late" not in pl
    and "class='dot gray'" in pl, pl)
-stt = tas.new_state()
-for (h, m), (pv_, cv_) in zip(((9, 36), (10, 0), (10, 30)), ((1200.0, 1000.0), (1600.0, 1000.0), (1400.0, 1000.0))):
-    tas.update_pcr(stt, cr(pv_, cv_), at(h, m))
-tt = of_.pcr_trend(stt["pcr"])
-stt2 = tas.new_state()
-for (h, m), (pv_, cv_) in zip(((9, 36), (10, 0), (10, 30)), ((1200.0, 1000.0), (1600.0, 1000.0), (1610.0, 1000.0))):
-    tas.update_pcr(stt2, cr(pv_, cv_), at(h, m))
-ok("pcr: tells turning (last 15 min against the move since the open) from steady",
-   tt["state"] == "turning" and tt["dir"] == -1 and of_.pcr_trend(stt2["pcr"])["state"] == "steady"
-   and "turning down" in tar_.pcr_html(stt), (tt, of_.pcr_trend(stt2["pcr"])))
+ok("pcr: one reading only -> no last check yet; before 9:35 -> opening value pending",
+   "last check - · from open set at 9:35" in tar_.pcr_html(
+       (lambda x: (tas.update_pcr(x, cr(300.0, 200.0), at(9, 31)), x)[1])(tas.new_state())))
 ok("pcr: vol/OI dot red when puts trade 1.2x their open interest vs calls (bearish)",
    of_.voi_reading({"cv": 500.0, "co": 1000.0, "pv": 900.0, "po": 900.0})["dot"] == "red"
    and of_.voi_reading({"cv": 1.0, "co": 0.0, "pv": 1.0, "po": 1.0}) is None)
