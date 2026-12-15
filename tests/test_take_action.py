@@ -166,6 +166,7 @@ ok("momentum: report + paper only; live keeps the 5-min candle lock", tas.PaperB
    and tas.ReportBroker.momentum is True and tas.LiveBroker.momentum is False and tas.StockLiveBroker.momentum is False)
 
 # ---------------------------------------------------------------- put/call ratio (user's request)
+import options_flow as of_
 cr = lambda pv, cv: [{"type": "put", "vol": pv, "oi": 900.0}, {"type": "call", "vol": cv, "oi": 1000.0}]
 ok("pcr: ratio of today's put volume to call volume (plus open-interest ratio); missing volume -> none",
    abs(tas.pcr_reading(cr(800.0, 1000.0))["ratio"] - 0.8) < 1e-9 and abs(tas.pcr_reading(cr(1, 1))["oi_ratio"] - 0.9) < 1e-9
@@ -176,13 +177,29 @@ tas.update_pcr(stp, cr(600.0, 500.0), at(9, 36))
 tas.update_pcr(stp, cr(900.0, 1500.0), at(11, 0))
 ph = tar_.pcr_html(stp)
 ok("pcr: opening value is the first reading from 9:35; shows the change and the flow",
-   stp["pcr"]["open"]["t"] == at(9, 36) and "Put/Call 0.60" in ph and "open 09:36 1.20 → <b>-0.60</b>" in ph
-   and "calls gaining" in ph and "class='pcr'" in ph, ph)
+   stp["pcr"]["open"]["t"] == at(9, 36) and "open 1.20 → <b>0.60</b> (-0.60)" in ph
+   and "calls gaining" in ph and "class='pcr'" in ph and "flow:" not in ph and "open-interest" not in ph, ph)
+ok("pcr: vol/OI dot green when calls trade 1.2x their open interest vs puts (bullish)",
+   "class='dot green'" in ph and "Vol/OI calls 1.50 · puts 1.00" in ph, ph)
 stl = tas.new_state()
 tas.update_pcr(stl, cr(500.0, 1000.0), at(13, 0)); tas.update_pcr(stl, cr(900.0, 1000.0), at(13, 5))
 pl = tar_.pcr_html(stl)
 ok("pcr: a late start uses its first reading and says so; puts building = hedging flow",
-   "first reading 13:00 (started late) 0.50 → <b>+0.40</b>" in pl and "hedging" in pl, pl)
+   "first 13:00 (late start) 0.50 → <b>0.90</b> (+0.40)" in pl and "puts building" in pl
+   and "class='dot gray'" in pl, pl)
+stt = tas.new_state()
+for (h, m), (pv_, cv_) in zip(((9, 36), (10, 0), (10, 30)), ((1200.0, 1000.0), (1600.0, 1000.0), (1400.0, 1000.0))):
+    tas.update_pcr(stt, cr(pv_, cv_), at(h, m))
+tt = of_.pcr_trend(stt["pcr"])
+stt2 = tas.new_state()
+for (h, m), (pv_, cv_) in zip(((9, 36), (10, 0), (10, 30)), ((1200.0, 1000.0), (1600.0, 1000.0), (1610.0, 1000.0))):
+    tas.update_pcr(stt2, cr(pv_, cv_), at(h, m))
+ok("pcr: tells turning (last 15 min against the move since the open) from steady",
+   tt["state"] == "turning" and tt["dir"] == -1 and of_.pcr_trend(stt2["pcr"])["state"] == "steady"
+   and "turning down" in tar_.pcr_html(stt), (tt, of_.pcr_trend(stt2["pcr"])))
+ok("pcr: vol/OI dot red when puts trade 1.2x their open interest vs calls (bearish)",
+   of_.voi_reading({"cv": 500.0, "co": 1000.0, "pv": 900.0, "po": 900.0})["dot"] == "red"
+   and of_.voi_reading({"cv": 1.0, "co": 0.0, "pv": 1.0, "po": 1.0}) is None)
 ok("pcr: not tracked outside market hours", (tas.update_pcr(tas.new_state(), cr(1.0, 1.0), at(9, 20)) or True)
    and "pcr" not in (lambda x: (tas.update_pcr(x, cr(1.0, 1.0), at(9, 20)), x)[1])(tas.new_state()))
 
@@ -222,6 +239,17 @@ of.update_flow(stl2, ch(100.0, 100.0, 50.0), 100.0, at(13, 0))
 ok("flow: a late start says so; nothing before 9:30", of.summary(stl2, None)["open"]["late"]
    and (of.update_flow(tas.new_state(), ch(100.0, 1.0, 1.0), 100.0, at(9, 20)) or True)
    and "flow" not in (lambda x: (of.update_flow(x, ch(100.0, 1.0, 1.0), 100.0, at(9, 20)), x)[1])(tas.new_state()))
+
+import skew as sk
+tas.update_pcr(stf, cr(1200.0, 1000.0), at(9, 36)); tas.update_pcr(stf, cr(600.0, 1000.0), at(9, 55))
+sv = sk.votes(stf)
+sh = tar_.skew_html(stf)
+ok("skew: since-open votes only (p/c, net delta, premium, put-call IV gap) -> bullish lean label",
+   [n for n, _, _ in sv] == ["p/c", "delta", "premium", "iv gap"] and sum(v for _, v, _ in sv) == 4
+   and "Bullish skew (+4 of 4)" in sh and "since open: P/C -0.60" in sh and "put-call IV gap -3.0 pts" in sh, sh)
+ok("skew: trimmed - no trend window, no gamma, no scorecard; waits for the opening snapshot",
+   "last 15" not in sh and "gamma" not in sh.lower() and "right" not in sh and "wall" not in sh
+   and "waiting for the opening snapshot" in tar_.skew_html(tas.new_state()), sh)
 
 # ---------------------------------------------------------------- supply / demand zones (user's request)
 import zones as zn
@@ -616,14 +644,16 @@ ok("action column: Wait shows both projected triggers with their projected Parab
    and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: Put/Call ratio shown under the DMX state with its change from the open",
-   "Put/Call " in nw and "class='pcr'" in nw and ("open 09:3" in nw or "started late" in nw), nw[nw.find("Put/Call"):][:300])
+   "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
+ok("report: Directional Skew column next to the zones column",
+   "Directional Skew (since open)" in nw and "class='skewc'" in nw and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: zones column filled in a session (RVOL, supply / demand)",
    "RVOL <b>" in nw and ("Supply $" in nw or "Demand $" in nw), re.sub(r"<[^>]+>", " ", nw[nw.find("RVOL"):])[:300])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 108
+TOTAL = 114
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

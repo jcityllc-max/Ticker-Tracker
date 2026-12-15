@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 import take_action_engine as eng
 import options_flow as oflow
 import zones
+import skew
 
 REFRESH_S = 300
 NO_FEED = "n/a (no Robinhood feed)"
@@ -123,30 +124,44 @@ def _k(n: float) -> str:
 
 
 def pcr_html(st: dict) -> str:
-    """Put/call ratio block under the DMX state (user's request): today's volume ratio, its change
-    from the opening bell, and which way the hedging flow is moving."""
+    """Put/call block under the DMX state (user's request, trimmed): value at the opening bell ->
+    now with its change, whether it is steady, continuing or turning, and the volume / open-interest
+    dot (green bullish, red bearish, gray no clear lean)."""
     p = st.get("pcr")
     if not p or not p.get("now"):
-        return "<div class='pcr'><small class='muted'>Put/Call ratio: waiting for option volume</small></div>"
-    n, o = p["now"], p.get("open")
-    out = [f"<b>Put/Call {n['ratio']:.2f}</b> <small>(puts {_k(n['pv'])} / calls {_k(n['cv'])} contracts, "
-           f"{n['t']:%H:%M})</small>"]
-    if o:
-        ch = n["ratio"] - o["ratio"]
-        flow = ("puts building: hedging / bearish flow" if ch >= 0.05 else
-                "calls gaining: puts easing / bullish flow" if ch <= -0.05 else "steady")
-        since = f"first reading {o['t']:%H:%M} (started late)" if o.get("late") else f"open {o['t']:%H:%M}"
-        out.append(f"<small>{since} {o['ratio']:.2f} → <b>{ch:+.2f}</b> · {flow}</small>")
+        return "<div class='pcr'><small class='muted'>Put/Call: waiting for option volume</small></div>"
+    n, out = p["now"], []
+    tr = oflow.pcr_trend(p)
+    if tr:
+        o = p["open"]
+        since = f"first {o['t']:%H:%M} (late start)" if o.get("late") else "open"
+        arrow = {1: "▲", -1: "▼", 0: "▶"}[tr["dir"]]
+        state = {"steady": "steady",
+                 "continuing": "puts building" if tr["dir"] > 0 else "calls gaining",
+                 "turning": "turning up (toward puts)" if tr["dir"] > 0 else "turning down (toward calls)"}[tr["state"]]
+        out.append(f"<b>Put/Call</b> {since} {tr['open']:.2f} → <b>{tr['now']:.2f}</b> ({tr['since']:+.2f}) "
+                   f"<small>{arrow} {state}, last {oflow.PCR_TURN_MIN} min {tr['recent']:+.2f}</small>")
     else:
-        out.append("<small class='muted'>opening value set at 9:35</small>")
-    fs = oflow.summary(st, n["t"])
-    w = fs and fs["window"]
-    if w and w["pcr"] is not None:
-        out.append(f"<small>last {w['min']:.0f} min P/C <b>{w['pcr']:.2f}</b> (puts {_k(w['pv'])} / calls "
-                   f"{_k(w['cv'])}) · flow: {_e(fs['lean'])}</small>")
-    if n.get("oi_ratio") is not None:
-        out.append(f"<small class='muted'>open-interest P/C {n['oi_ratio']:.2f} (positions held overnight)</small>")
+        out.append(f"<b>Put/Call {n['ratio']:.2f}</b> <small class='muted'>opening value set at 9:35</small>")
+    v = oflow.voi_reading(n)
+    if v:
+        tip = {"green": "bullish", "red": "bearish", "gray": "no clear lean"}[v["dot"]]
+        out.append(f"<small><span class='dot {v['dot']}' title='{tip}'>●</span> Vol/OI calls {v['call']:.2f} · "
+                   f"puts {v['put']:.2f} ({tip})</small>")
     return "<div class='pcr'>" + "<br>".join(out) + "</div>"
+
+
+def skew_html(st: dict) -> str:
+    """Directional Skew column (user's request, trimmed): the lean and one line of changes since
+    the opening bell."""
+    v = skew.votes(st)
+    score = sum(x[1] for x in v)
+    lab = skew.label(score, len(v))
+    cls = "green" if score >= 2 else "red" if score <= -2 else "gray"
+    head = f"<b class='skew {cls}'>{_e(lab)}</b>" if v else f"<span class='muted'>{_e(lab)}</span>"
+    if not v:
+        return head
+    return head + "<br><small>since open: " + " · ".join(_e(t) for _, _, t in v) + "</small>"
 
 
 def _usd(n: float) -> str:
@@ -397,6 +412,7 @@ def _status(st: dict, now: datetime) -> str:
 def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Volume &amp; Supply / Demand Zones",
+            "Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -407,7 +423,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
-                       f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
+                       f"<td colspan='5' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='5'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
@@ -423,7 +439,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='zones'>{zone_html(st, row, now)}</td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{zone_html(st, row, now)}</td><td class='skewc'>{skew_html(st)}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -530,6 +546,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 .zones{min-width:260px}
+.skewc{min-width:200px}
+.dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
 

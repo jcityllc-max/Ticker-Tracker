@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `108/108 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `114/114 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -172,12 +172,15 @@ days and take several minutes; run them in the background. Add a test to the fak
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
   last session values + after-hours price after 16:00. Paper/live sessions also write
   `logs/report.html` every `table_every_s`; a report failure must never stop a session.
-  Put/Call ratio (user's request, `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
-  (`.pcr`): today's put volume / call volume on the fetched chain (nearest expiry, strikes within
-  `CHAIN_STRIKE_PCT`, refreshed every `CHAIN_REFRESH_S`), its change from the opening value (first
-  reading from `PCR_OPEN` 9:35; a later start says "started late") and the flow (puts building =
-  hedging / bearish, calls gaining = bullish, +/-0.05), the last-15-min ratio and flow lean, plus
-  the open-interest ratio. Kept after the close (one final chain snapshot of the day's volumes).
+  Put/Call block (user's request, trimmed; `update_pcr` / `pcr_html`): under the DMX state, set 2pt
+  apart (`.pcr`): today's put/call volume ratio on the fetched chain (nearest expiry, strikes within
+  `CHAIN_STRIKE_PCT`, refreshed every `CHAIN_REFRESH_S`) as opening value -> now (change), and
+  whether it is steady / continuing (puts building, calls gaining) / turning, by comparing the last
+  `PCR_TURN_MIN` = 15 min with the move since the open (`options_flow.pcr_trend`, flat under
+  `PCR_STEP` 0.03). Opening value = first reading from `PCR_OPEN` 9:35 (later start says "late
+  start"). Plus a vol/OI dot (`voi_reading`): call volume / call OI vs put volume / put OI, green
+  (bullish) at >= `VOI_EDGE` 1.2x, red (bearish) at <= 1/1.2, gray otherwise. No last-15-min ratio
+  line and no OI ratio line (user found it too much). Kept after the close.
   OPTIONS FLOW (user's request, `scripts/options_flow.py`, report section 4): chain snapshots every
   `CHAIN_REFRESH_S` = 120 s (`update_flow`; rows carry vol, oi, mark, signed delta via `_num` -
   `ex._price` drops negatives - and IV). Differences between snapshots = what traded: put/call
@@ -185,8 +188,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
   ratio, premium and delta to agree. Information only, never used for signals.
+  DIRECTIONAL SKEW column (user's request, trimmed; `scripts/skew.py`, `skew_html`): only the
+  bullish / bearish lean label and one line of changes SINCE THE OPENING SNAPSHOT: put/call change,
+  net delta, premium calls vs puts, ATM put-call IV gap change (4 votes). No trend window, no gamma
+  (in the Algorithmic Action column), no scorecard / hit-rate text. Information only; never used
+  for signals (option-chain history is not available to backtest it).
   VOLUME & SUPPLY / DEMAND ZONES column (user's request, `scripts/zones.py`; replaced the
-  imbalance column, then a "directional skew" the user found useless - removed): RVOL (today's
+  imbalance column): RVOL (today's
   volume vs the prior 4 days by the same time), last candle vs its 20-candle average, nearest
   supply above / demand below from prior-day H/L/C, 9:30-10:00 opening range, 4-day H/L, today's
   H/L and volume-profile nodes (merged within 0.1%), distance in % and 5-min ATRs, and odds from

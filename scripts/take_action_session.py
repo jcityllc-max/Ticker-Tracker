@@ -79,6 +79,7 @@ HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
 CHAIN_REFRESH_S = 120     # option chain (gamma, put/call, options flow) every 2 min
 PCR_OPEN = dtime(9, 35)     # put/call ratio "opening bell" value: first reading from 9:35
 PCR_LATE = dtime(9, 45)     # a first reading after this is labelled as a late start
+PCR_HIST_KEEP = 40          # put/call readings kept (to tell steady vs turning over the last ~15 min)
 NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
 NEWS_ITEMS = 2
 # Macro calendar (user's request): FRED release dates with the user's own free key (FRED_API_KEY in
@@ -265,7 +266,7 @@ def pcr_reading(rows: list[dict]) -> dict | None:
     co = sum(r["oi"] for r in rows if r["type"] == "call")
     if cv <= 0 or pv <= 0:
         return None
-    return {"ratio": pv / cv, "pv": pv, "cv": cv, "oi_ratio": po / co if co > 0 else None}
+    return {"ratio": pv / cv, "pv": pv, "cv": cv, "po": po, "co": co, "oi_ratio": po / co if co > 0 else None}
 
 
 def update_pcr(st: dict, rows: list[dict], now: datetime) -> None:
@@ -278,8 +279,11 @@ def update_pcr(st: dict, rows: list[dict], now: datetime) -> None:
     r["t"] = now
     p = st.get("pcr")
     if not p or p["day"] != now.date():
-        p = st["pcr"] = {"day": now.date(), "open": None, "now": None}
+        p = st["pcr"] = {"day": now.date(), "open": None, "now": None, "hist": []}
     p["now"] = r
+    h = p.setdefault("hist", [])
+    h.append((now, r["ratio"]))
+    del h[:-PCR_HIST_KEEP]
     if p["open"] is None and now.time() >= PCR_OPEN:
         p["open"] = dict(r, late=now.time() > PCR_LATE)
 
