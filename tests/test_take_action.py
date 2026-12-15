@@ -95,7 +95,14 @@ tas.update_locks(st3, at(10, 5), 399, bar(10, 0, 399), 400, {"dmx_score": -60, "
 ok("lock: put setup is the mirror (close < VWAP, DMX <= -50), put climax stated",
    st3["put_lock"]["price"] == 397.0 and st3["put_lock"]["climax"] == 394.0 and st3["call_lock"] is None)
 tas.clear_locks(st3, why="anchor flip")
-ok("lock: anchor flip clears locks and ends their tracking", st3["put_lock"] is None and st3["tracked"][0]["status"] == "CLEARED")
+ok("lock: clear_locks with a reason ends tracking (CLEARED)", st3["put_lock"] is None and st3["tracked"][0]["status"] == "CLEARED")
+st4 = tas.new_state(); st4["regime"] = "24-Hour Anchor Window"
+st4["put_lock"] = {"side": "put", "price": 120.27, "climax": 116.76, "candle": at(9, 40), "status": "ACTIVE"}
+st4["tracked"].append(st4["put_lock"])
+tas.step("NVDA", st4, at(11, 0, 5), 121.0, [], {"prior_close": 125.0, "atr_5": 3.0}, [], tas.ReportBroker(1, True, say), say)
+ok("lock: the 11:00 anchor flip keeps an active lock and its climax (user's rule)",
+   st4["put_lock"] and st4["put_lock"]["price"] == 120.27 and st4["tracked"][0]["status"] == "ACTIVE"
+   and st4["regime"] == "Same-Day Remaining Range")
 
 # ---------------------------------------------------------------- full paper session
 
@@ -116,7 +123,8 @@ held = [(l[:5], int(l.split(" after ")[1].split(" ")[0].split(":")[0]) * 60 + in
         for l in exits]
 ok("session: time-limit exits match the entry-time schedule (15 / 5 / 2 min)",
    all(h in (900, 300, 120) for _, h, l in held if "TIME_LIMIT_" in l)
-   and all(h <= 900 for _, h, l in held), held)
+   # a climax sell reached inside the window rests CLIMAX_WAIT_S at its premium price before the midpoint
+   and all(h <= 900 + (ex.CLIMAX_WAIT_S + 30 if "PARABOLIC" in l else 0) for _, h, l in held), held)
 ok("session: a morning trade without a climax is held the full 15 min",
    any("TIME_LIMIT_15MIN" in l and h == 900 for _, h, l in held) or any("PARABOLIC" in l for _, _, l in held), held)
 e_times = [datetime.strptime("2026-12-09 " + l[:8], "%Y-%m-%d %H:%M:%S") for l in entries]
@@ -127,12 +135,12 @@ ok("session: REPORT table printed with DMX/ADX/Gamma/action columns",
    any("DMX" in l and "ADX" in l and "0G" in l and ("C>" in l) for l in lines))
 ok("session: ends after the close with a summary", any("SUMMARY" in l for l in lines) and any("market closed" in l for l in lines))
 
-# lock right before the anchor window -> entry refused 10:55-11:00, anchor flip clears the lock
+# lock right before the anchor window -> entry refused 10:55-11:00; the 11:00 flip keeps locks (user's rule)
 late = Market(path=lambda m: 0.0 if m < 40 else 0.12 * (m - 40), vol=lambda m: 1_000_000 if m < 40 else 1_600_000)
 summ, lines, calls = run_session(late, at(10, 30))
 blocked = [l for l in lines if "not taken" in l and "anchor" in l]
-flip = [l for l in lines if "ANCHOR" in l and "cleared" in l]
-ok("anchor window: a signal at 10:55-11:00 is not taken, and the 11:00 flip clears locks",
+flip = [l for l in lines if "ANCHOR" in l and "kept" in l]
+ok("anchor window: a signal at 10:55-11:00 is not taken, and the 11:00 flip keeps locks (they end only on reversal, climax or entry)",
    (blocked or not any("10:55" <= l[:5] < "11:00" for l in ev(lines, "ENTRY (SIM)"))) and flip, [l for l in lines if "SIGNAL" in l or "ANCHOR" in l or "LOCK" in l][:6])
 
 # Exit Fast: rally, then a sharp drop below VWAP while holding
@@ -382,12 +390,14 @@ ok("action column: engine reversal is stated explicitly without a Parabolic Clim
 v_wait = av({"tracked": [dict(lk, status="CLEARED", status_at=None)]})
 ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "trigger locked &" not in v_wait
    and "leaning Call" in v_wait, v_wait)
+ok("action column: a Wait cell keeps the day's last lock with its trigger, climax and outcome",
+   "Last lock today: Put &lt; $664.64 (12:05 candle) → Parabolic Climax $657.64 · Cleared" in v_wait, v_wait)
 ok("action column: Wait shows both projected triggers with their projected Parabolic Climax (marked not locked)",
    "not locked" in v_wait and "Call &gt; $680.00 → Parabolic Climax $690.00" in v_wait
    and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 69
+TOTAL = 71
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

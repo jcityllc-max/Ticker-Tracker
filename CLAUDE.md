@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `69/69 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `71/71 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -111,8 +111,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   then) is stated and frozen for tracking (puts mirror). Invalidation: a candle closing back across
   VWAP with DMX at/past -35 / +35 and volume not regressing (`REVERSAL_DMX`, the engine's own
   reversal test). `track_locks` follows every lock in `st["tracked"]`: ACTIVE -> CROSSED (trigger
-  crossed) -> CLIMAX (lock released; nothing is bought at the climax) / INVALIDATED / CLEARED
-  (11:00 anchor flip). Locks also clear when they fire. The locked climax is for tracking; a trade's
+  crossed) -> CLIMAX (lock released; nothing is bought at the climax) / INVALIDATED. Locks also
+  clear when they fire. Locks are KEPT through the 11:00 / 15:30 anchor flips (user's rule: they
+  end only on a reversal, at the climax, or on entry); a Wait cell shows the day's last lock and
+  its outcome (`_last_lock`). The locked climax is for tracking; a trade's
   exit target is still the engine's `call_tp` / `put_tp` at entry. A fired entry action is held
   `ACTION_HOLD_S` = 5 min (no new entries for that ticker). No entries 10:55-11:00 ET or after 15:45.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on

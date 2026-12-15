@@ -195,9 +195,22 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
                  f"{_money(row['put_trigger'])} → Parabolic Climax {_money(row['put_tp'])}")
     if last and last["status"] == "CLIMAX":
         return (f"✅ <b>{last['side'].capitalize()} setup reached its Parabolic Climax {_money(last['climax'])}</b> "
-                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock (leaning {lean}){projected}",
-                "wait", False)
-    return f"⏸️ <b>Wait</b>: no trigger locked (leaning {lean}, {'above' if lean == 'Call' else 'below'} VWAP){projected}", "wait", False
+                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock (leaning {lean}){projected}"
+                f"{_last_lock(last)}", "wait", False)
+    return (f"⏸️ <b>Wait</b>: no trigger locked (leaning {lean}, {'above' if lean == 'Call' else 'below'} VWAP)"
+            f"{projected}{_last_lock(last)}", "wait", False)
+
+
+def _last_lock(t: dict | None) -> str:
+    """The day's most recent lock, kept on screen after it ended (user's request)."""
+    if not t:
+        return ""
+    up = t["side"] == "call"
+    when = f" {t['status_at']:%H:%M}" if t.get("status_at") else ""
+    return (f"<br><small>Last lock today: {t['side'].capitalize()} {'&gt;' if up else '&lt;'} {_money(t['price'])} "
+            f"({t['candle']:%H:%M} candle) → Parabolic Climax {_money(t['climax'])} · "
+            f"{_e(STATUS_TXT.get(t['status'], t['status']))}{when}"
+            f"{' (' + _e(t['note']) + ')' if t.get('note') else ''}</small>")
 
 
 def _climax(row: dict, st: dict, side: str) -> str:

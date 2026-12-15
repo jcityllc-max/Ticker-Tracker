@@ -21,8 +21,8 @@ Per ticker, every poll:
     VWAP, DMX >= 50, ADX expanding), the call trigger locks at its value then and is passed back
     into the engine; the Parabolic Climax is stated at the same moment and tracked (crossed /
     climax reached / invalidated). A candle closing back below VWAP with DMX <= -35 (the engine's
-    reversal test) invalidates the lock. Puts mirror this. Locks also clear when they fire, when
-    their climax is reached, and at the 11:00 anchor flip.
+    reversal test) invalidates the lock. Puts mirror this. Locks also clear when they fire and when
+    their climax is reached. They are kept through the 11:00 / 15:30 anchor flips (user's rule).
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
  5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
@@ -330,7 +330,7 @@ def track_locks(st: dict, now: datetime, spot: float, sig: str, say, sym: str) -
 
 
 def clear_locks(st: dict, side: str | None = None, why: str | None = None) -> None:
-    """Release locks. With `why` (anchor flip) their tracking ends too; without it (entry made or
+    """Release locks. With `why` their tracking ends too (status CLEARED); without it (entry made or
     skipped) the setup stays tracked to its climax or invalidation."""
     for s in ([side] if side else ["call", "put"]):
         if why:
@@ -412,8 +412,11 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     anchor = eng.resolve_dynamic_anchor(now)
     if st["regime"] != anchor["regime"]:
         if st["regime"] is not None:
-            clear_locks(st, why="anchor flip")
-            say(sym, "ANCHOR", f"anchor flip -> {anchor['regime']}; trigger locks cleared")
+            # user's rule: a lock ends only on a technical reversal, at its climax, or when it fires;
+            # the anchor flip (11:00 / 15:30) no longer clears it
+            kept = [f"{side} {st[side + '_lock']['price']:.2f}" for side in ("call", "put") if st[side + "_lock"]]
+            say(sym, "ANCHOR", f"anchor flip -> {anchor['regime']}; trigger locks kept"
+                + (f" ({', '.join(kept)})" if kept else ""))
         st["regime"] = anchor["regime"]
 
     today = [b for b in bars if b["t"].date() == now.date()]
