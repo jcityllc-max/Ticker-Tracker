@@ -631,8 +631,10 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
-ok("report: Directional Skew column next to the walls column",
-   "Directional Skew (since open)" in nw and "class='skewc'" in nw and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
+ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 13 columns",
+   "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)" in nw
+   and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
+   and nw.split("<h2>2.")[0].count("<th>") == 13 and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])

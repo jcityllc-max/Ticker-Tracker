@@ -188,7 +188,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
   ratio, premium and delta to agree. Information only, never used for signals.
-  DIRECTIONAL SKEW column (user's request, trimmed; `scripts/skew.py`, `skew_html`): only the
+  DIRECTIONAL SKEW (user's request, trimmed; `scripts/skew.py`, `skew_html`; shares ONE column with
+  the Supply / Demand Walls, under a dashed divider (`.skewc`), to save space - user's request): only the
   bullish / bearish lean label and one line of changes SINCE THE OPENING SNAPSHOT: put/call change,
   net delta, premium calls vs puts, ATM put-call IV gap change (4 votes). No trend window, no gamma
   (in the Algorithmic Action column), no scorecard / hit-rate text. Information only; never used

@@ -398,8 +398,7 @@ def _status(st: dict, now: datetime) -> str:
 
 def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
-            "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+)",
-            "Directional Skew (since open)",
+            "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -410,7 +409,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
-                       f"<td colspan='5' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
+                       f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='5'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
@@ -426,7 +425,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='zones'>{walls_html(st, row, now)}</td><td class='skewc'>{skew_html(st)}</td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{walls_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -533,7 +532,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 .zones{min-width:260px}
-.skewc{min-width:200px}
+.skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
