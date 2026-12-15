@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `87/87 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `92/92 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -123,7 +123,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   rising, DMX >= +35 and growing, volume pace >= 1.25x and expanding (`momentum_side`; puts mirror).
   KILL (`kill_note`): DMX shrinking against the lock AND ADX shrinking for `KILL_MINUTES` = 2
   straight minutes ends ANY live lock (status KILLED -> Wait); open positions are not touched.
-  `catch_up` replays candles only (no minute readings). The locked climax is for tracking; a trade's
+  `catch_up` replays candles only (no minute readings). Backtest (Dec 1-15 2026, 12 tickers,
+  1-min candles from the Robinhood connector): momentum triggers were right on direction only ~43%
+  after 15 min and crossed their trigger before the kill 11-17% at every DMX level; the user wants
+  ~65% confidence, so DMX was NOT loosened below +35. Re-test before loosening any momentum level. The locked climax is for tracking; a trade's
   exit target is still the engine's `call_tp` / `put_tp` at entry. A fired entry action is held
   `ACTION_HOLD_S` = 5 min (no new entries for that ticker). No entries 10:55-11:00 ET or after 15:45.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
@@ -169,6 +172,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
   last session values + after-hours price after 16:00. Paper/live sessions also write
   `logs/report.html` every `table_every_s`; a report failure must never stop a session.
+  Put/Call ratio (user's request, `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
+  (`.pcr`): today's put volume / call volume on the fetched chain (nearest expiry, strikes within
+  `CHAIN_STRIKE_PCT`, refreshed every `CHAIN_REFRESH_S`), its change from the opening value (first
+  reading from `PCR_OPEN` 9:35; a later start says "started late") and the flow (puts building =
+  hedging / bearish, calls gaining = bullish, +/-0.05), plus the open-interest ratio.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show

@@ -76,6 +76,8 @@ HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
                  (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
                  (dtime(23, 59), 2 * 60))   # 3:31 PM to the close
 CHAIN_REFRESH_S = 300
+PCR_OPEN = dtime(9, 35)     # put/call ratio "opening bell" value: first reading from 9:35
+PCR_LATE = dtime(9, 45)     # a first reading after this is labelled as a late start
 NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
 NEWS_ITEMS = 2
 # Macro calendar (user's request): FRED release dates with the user's own free key (FRED_API_KEY in
@@ -235,8 +237,39 @@ def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
         gamma, oi = ex._price(md.get("gamma")), md.get("open_interest")
         if i is None or gamma is None or oi in (None, ""):
             continue
-        rows.append({"strike": float(i["strike_price"]), "type": i["type"], "gamma": gamma, "oi": float(oi)})
+        vol = md.get("volume")
+        rows.append({"strike": float(i["strike_price"]), "type": i["type"], "gamma": gamma, "oi": float(oi),
+                     "vol": float(vol) if vol not in (None, "") else None})
     return expiration, rows
+
+
+def pcr_reading(rows: list[dict]) -> dict | None:
+    """Put/call ratio of today's contract volume (and open interest) on the strikes fetched."""
+    if not rows or any(r.get("vol") is None for r in rows):
+        return None
+    pv = sum(r["vol"] for r in rows if r["type"] == "put")
+    cv = sum(r["vol"] for r in rows if r["type"] == "call")
+    po = sum(r["oi"] for r in rows if r["type"] == "put")
+    co = sum(r["oi"] for r in rows if r["type"] == "call")
+    if cv <= 0 or pv <= 0:
+        return None
+    return {"ratio": pv / cv, "pv": pv, "cv": cv, "oi_ratio": po / co if co > 0 else None}
+
+
+def update_pcr(st: dict, rows: list[dict], now: datetime) -> None:
+    """PUT/CALL RATIO (user's request): track today's ratio and its change from the opening bell.
+    The opening value is the first reading from PCR_OPEN (9:35, after 5 minutes of volume); a
+    report started later uses its first reading and says so."""
+    r = pcr_reading(rows)
+    if r is None or not ex.market_open(now):
+        return
+    r["t"] = now
+    p = st.get("pcr")
+    if not p or p["day"] != now.date():
+        p = st["pcr"] = {"day": now.date(), "open": None, "now": None}
+    p["now"] = r
+    if p["open"] is None and now.time() >= PCR_OPEN:
+        p["open"] = dict(r, late=now.time() > PCR_LATE)
 
 
 def _when(raw) -> datetime | None:
@@ -1277,6 +1310,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     chain_at[sym] = now.timestamp()
                     try:
                         exp, chains[sym] = fetch_chain_greeks(sym, spot)
+                        update_pcr(states[sym], chains[sym], now)
                         if not chains[sym]:
                             say(sym, "DATA", f"no gamma/OI rows for {exp}; gamma shown as Flip Zone at spot")
                     except Exception as e:
@@ -1410,6 +1444,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                         chain_at[sym] = now.timestamp()
                         try:
                             chains[sym] = fetch_chain_greeks(sym, spot)[1]
+                            update_pcr(states[sym], chains[sym], now)
                         except Exception as e:
                             chains.setdefault(sym, [])
                             say(sym, "DATA", f"option chain unavailable: {e}")

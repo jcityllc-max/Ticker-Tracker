@@ -116,6 +116,32 @@ def driver_cell(st: dict, now: datetime) -> str:
     return "<br>".join(parts)
 
 
+def _k(n: float) -> str:
+    return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.1f}K" if n >= 1e3 else f"{n:.0f}"
+
+
+def pcr_html(st: dict) -> str:
+    """Put/call ratio block under the DMX state (user's request): today's volume ratio, its change
+    from the opening bell, and which way the hedging flow is moving."""
+    p = st.get("pcr")
+    if not p or not p.get("now"):
+        return "<div class='pcr'><small class='muted'>Put/Call ratio: waiting for option volume</small></div>"
+    n, o = p["now"], p.get("open")
+    out = [f"<b>Put/Call {n['ratio']:.2f}</b> <small>(puts {_k(n['pv'])} / calls {_k(n['cv'])} contracts, "
+           f"{n['t']:%H:%M})</small>"]
+    if o:
+        ch = n["ratio"] - o["ratio"]
+        flow = ("puts building: hedging / bearish flow" if ch >= 0.05 else
+                "calls gaining: puts easing / bullish flow" if ch <= -0.05 else "steady")
+        since = f"first reading {o['t']:%H:%M} (started late)" if o.get("late") else f"open {o['t']:%H:%M}"
+        out.append(f"<small>{since} {o['ratio']:.2f} → <b>{ch:+.2f}</b> · {flow}</small>")
+    else:
+        out.append("<small class='muted'>opening value set at 9:35</small>")
+    if n.get("oi_ratio") is not None:
+        out.append(f"<small class='muted'>open-interest P/C {n['oi_ratio']:.2f} (positions held overnight)</small>")
+    return "<div class='pcr'>" + "<br>".join(out) + "</div>"
+
+
 def macro_html(macro: dict | None, now: datetime) -> str:
     """FRED macro calendar lines: today's major releases, then the next one (information only)."""
     if macro is None:
@@ -284,7 +310,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · "
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
-            f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small></td>"
+            f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='muted'>{NO_FEED}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
@@ -391,6 +417,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .callt{color:#1f9d55}.putt{color:#d64545}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
+.pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
 
 

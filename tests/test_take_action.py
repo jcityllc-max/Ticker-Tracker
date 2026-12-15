@@ -15,6 +15,7 @@ import robinhood_executor as ex
 import ta_signals as ta
 import take_action_engine as eng
 import take_action_session as tas
+import take_action_report as tar_
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from take_action_fakes import Market, Clock, fake_rh, run_session
 
@@ -163,6 +164,27 @@ ok("momentum: minute reading uses the forming candle (volume pace projected to 5
    rdg and abs(rdg["vol_ratio"] - 2.25) < 1e-9 and rdg["vol_up"] and rdg["t"] == form["t"] + timedelta(minutes=2), rdg)
 ok("momentum: report + paper only; live keeps the 5-min candle lock", tas.PaperBroker.momentum is True
    and tas.ReportBroker.momentum is True and tas.LiveBroker.momentum is False and tas.StockLiveBroker.momentum is False)
+
+# ---------------------------------------------------------------- put/call ratio (user's request)
+cr = lambda pv, cv: [{"type": "put", "vol": pv, "oi": 900.0}, {"type": "call", "vol": cv, "oi": 1000.0}]
+ok("pcr: ratio of today's put volume to call volume (plus open-interest ratio); missing volume -> none",
+   abs(tas.pcr_reading(cr(800.0, 1000.0))["ratio"] - 0.8) < 1e-9 and abs(tas.pcr_reading(cr(1, 1))["oi_ratio"] - 0.9) < 1e-9
+   and tas.pcr_reading([{"type": "put", "vol": None, "oi": 1.0}]) is None and tas.pcr_reading(cr(5.0, 0.0)) is None)
+stp = tas.new_state()
+tas.update_pcr(stp, cr(300.0, 200.0), at(9, 31))
+tas.update_pcr(stp, cr(600.0, 500.0), at(9, 36))
+tas.update_pcr(stp, cr(900.0, 1500.0), at(11, 0))
+ph = tar_.pcr_html(stp)
+ok("pcr: opening value is the first reading from 9:35; shows the change and the flow",
+   stp["pcr"]["open"]["t"] == at(9, 36) and "Put/Call 0.60" in ph and "open 09:36 1.20 → <b>-0.60</b>" in ph
+   and "calls gaining" in ph and "class='pcr'" in ph, ph)
+stl = tas.new_state()
+tas.update_pcr(stl, cr(500.0, 1000.0), at(13, 0)); tas.update_pcr(stl, cr(900.0, 1000.0), at(13, 5))
+pl = tar_.pcr_html(stl)
+ok("pcr: a late start uses its first reading and says so; puts building = hedging flow",
+   "first reading 13:00 (started late) 0.50 → <b>+0.40</b>" in pl and "hedging" in pl, pl)
+ok("pcr: not tracked outside market hours", (tas.update_pcr(tas.new_state(), cr(1.0, 1.0), at(9, 20)) or True)
+   and "pcr" not in (lambda x: (tas.update_pcr(x, cr(1.0, 1.0), at(9, 20)), x)[1])(tas.new_state()))
 
 # ---------------------------------------------------------------- full paper session
 
@@ -505,9 +527,11 @@ ok("action column: Wait shows both projected triggers with their projected Parab
    "not locked" in v_wait and "Call &gt; $680.00 → Parabolic Climax $690.00" in v_wait
    and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
+ok("report: Put/Call ratio shown under the DMX state with its change from the open",
+   "Put/Call " in nw and "class='pcr'" in nw and ("open 09:3" in nw or "started late" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 87
+TOTAL = 92
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
