@@ -3,7 +3,7 @@
 Fake in-memory Robinhood and a simulated clock: no network, no credentials, no orders.
 Run: python3 tests/test_take_action.py
 """
-import json, os, sys, tempfile, types
+import json, os, re, sys, tempfile, types
 from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -185,6 +185,43 @@ ok("pcr: a late start uses its first reading and says so; puts building = hedgin
    "first reading 13:00 (started late) 0.50 → <b>+0.40</b>" in pl and "hedging" in pl, pl)
 ok("pcr: not tracked outside market hours", (tas.update_pcr(tas.new_state(), cr(1.0, 1.0), at(9, 20)) or True)
    and "pcr" not in (lambda x: (tas.update_pcr(x, cr(1.0, 1.0), at(9, 20)), x)[1])(tas.new_state()))
+
+# ---------------------------------------------------------------- options flow (user's request)
+import options_flow as of
+def ch(spot, c100, p95, c105=0.0, iv=(0.60, 0.62)):
+    return [{"type": "call", "strike": 100.0, "vol": c100, "oi": 500.0, "mark": 2.0, "delta": 0.5, "iv": iv[0]},
+            {"type": "put", "strike": 100.0, "vol": 10.0, "oi": 400.0, "mark": 2.0, "delta": -0.5, "iv": iv[1]},
+            {"type": "call", "strike": 105.0, "vol": c105, "oi": 3000.0, "mark": 0.5, "delta": 0.2, "iv": 0.55},
+            {"type": "put", "strike": 95.0, "vol": p95, "oi": 2500.0, "mark": 0.4, "delta": -0.15, "iv": 0.70}]
+stf = tas.new_state()
+of.update_flow(stf, ch(100.0, 100.0, 50.0), 100.0, at(9, 31))     # before 9:35: not the opening value
+of.update_flow(stf, ch(100.0, 200.0, 80.0), 100.0, at(9, 36))     # opening value
+for m, (c, p_) in zip((40, 45, 50, 55), ((300, 90), (400, 100), (900, 120), (1600, 130))):
+    of.update_flow(stf, ch(101.0, c, p_, c105=m * 10.0, iv=(0.64, 0.63)), 101.0, at(9, m))
+fsum = of.summary(stf, at(9, 55))
+w = fsum["window"]
+ok("flow: last-15-min window = what traded since the snapshot 15 min earlier (volume differences)",
+   fsum["open"]["t"] == at(9, 36) and w["min"] == 15.0 and w["cv"] == (1600 - 300) + (550 - 400) and w["pv"] == 40, w)
+ok("flow: premium (volume x mark x 100) and net delta in share equivalents (puts negative)",
+   w["cprem"] == 1300 * 2.0 * 100 + 150 * 0.5 * 100 and w["pprem"] == 40 * 0.4 * 100
+   and abs(w["delta"] - (1300 * 0.5 * 100 + 150 * 0.2 * 100 - 40 * 0.15 * 100)) < 1e-6, w)
+ok("flow: hottest strike first; calls bullish lean when ratio, premium and delta agree",
+   w["hot"][0]["strike"] == 100.0 and w["hot"][0]["type"] == "call" and fsum["lean"] == "Calls (bullish flow)", fsum["lean"])
+ok("flow: walls (most OI + volume above / below spot), ATM IV and its change since the open",
+   fsum["walls"] == {"call": 105.0, "put": 95.0} and fsum["iv"] == (0.64, 0.63) and fsum["iv_open"] == (0.60, 0.62))
+ok("flow: puts building with put premium and negative delta lean puts; disagreement is Mixed",
+   of.lean({"pcr": 2.0, "cv": 10, "pv": 20, "cprem": 1, "pprem": 5, "delta": -10}) == "Puts (bearish / hedging flow)"
+   and of.lean({"pcr": 2.0, "cv": 10, "pv": 20, "cprem": 9, "pprem": 5, "delta": -10}) == "Mixed")
+cells = tar_.flow_cells(stf)
+ok("flow: report row shows today / since open / last 15 min, premium, delta, hot strikes, walls, IV, lean",
+   "today <b>" in cells[0] and "since 09:36 <b>" in cells[0] and "last 15 min <b>" in cells[0]
+   and "calls <b>$" in cells[1] and "+" in cells[2] and " sh" in cells[2] and "$100 C +1.3K" in cells[3]
+   and "new positions" in cells[3] and "call wall $105" in cells[4] and "+4.0" in cells[5] and "Calls" in cells[6], cells)
+stl2 = tas.new_state()
+of.update_flow(stl2, ch(100.0, 100.0, 50.0), 100.0, at(13, 0))
+ok("flow: a late start says so; nothing before 9:30", of.summary(stl2, None)["open"]["late"]
+   and (of.update_flow(tas.new_state(), ch(100.0, 1.0, 1.0), 100.0, at(9, 20)) or True)
+   and "flow" not in (lambda x: (of.update_flow(x, ch(100.0, 1.0, 1.0), 100.0, at(9, 20)), x)[1])(tas.new_state()))
 
 # ---------------------------------------------------------------- full paper session
 
@@ -529,9 +566,11 @@ ok("action column: Wait shows both projected triggers with their projected Parab
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: Put/Call ratio shown under the DMX state with its change from the open",
    "Put/Call " in nw and "class='pcr'" in nw and ("open 09:3" in nw or "started late" in nw), nw[nw.find("Put/Call"):][:300])
+ok("report: section 4 options flow filled from the chain snapshots",
+   "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 92
+TOTAL = 100
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

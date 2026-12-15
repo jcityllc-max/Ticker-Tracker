@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `92/92 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `100/100 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -176,12 +176,21 @@ days and take several minutes; run them in the background. Add a test to the fak
   (`.pcr`): today's put volume / call volume on the fetched chain (nearest expiry, strikes within
   `CHAIN_STRIKE_PCT`, refreshed every `CHAIN_REFRESH_S`), its change from the opening value (first
   reading from `PCR_OPEN` 9:35; a later start says "started late") and the flow (puts building =
-  hedging / bearish, calls gaining = bullish, +/-0.05), plus the open-interest ratio.
+  hedging / bearish, calls gaining = bullish, +/-0.05), the last-15-min ratio and flow lean, plus
+  the open-interest ratio. Kept after the close (one final chain snapshot of the day's volumes).
+  OPTIONS FLOW (user's request, `scripts/options_flow.py`, report section 4): chain snapshots every
+  `CHAIN_REFRESH_S` = 120 s (`update_flow`; rows carry vol, oi, mark, signed delta via `_num` -
+  `ex._price` drops negatives - and IV). Differences between snapshots = what traded: put/call
+  today / since the 9:35 opening snapshot / last 15 min, premium into calls vs puts, net delta in
+  share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
+  vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
+  ratio, premium and delta to agree. Information only, never used for signals.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show
   "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
-  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)"). Macro calendar (user's
+  MOC / opening-cross imbalance feed (cell says "n/a (no Robinhood feed)"); NYSE sells real-time
+  imbalances only through vendors (e.g. Databento) and offers a free per-symbol HISTORY lookup only. Macro calendar (user's
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
   major US releases in `MACRO_RELEASES` (FRED gives dates only; times shown are the usual ET

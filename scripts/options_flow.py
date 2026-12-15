@@ -1,0 +1,123 @@
+"""Intraday options flow from Robinhood option-chain snapshots (user's request: see how put and
+call contracts are shifting during the session, to help projections). Information only: nothing
+here feeds a signal or an order.
+
+Each snapshot holds every fetched contract's cumulative day volume, open interest, mark, delta and
+implied volatility. Comparing two snapshots gives what traded in between:
+  - put/call volume ratio for today, since the opening value, and for the last FLOW_WINDOW_MIN
+  - premium traded into calls vs puts (volume x mark x 100)
+  - net delta traded, in share equivalents (volume x delta x 100; call delta > 0, put delta < 0).
+    Robinhood does not say whether a trade was a buy or a sell, so this is the direction IF the
+    contracts were bought (the usual reading of opening flow)
+  - the strikes where volume is piling in, with volume / open interest (> 1 = mostly new positions)
+  - call wall / put wall (strike with the most open interest + volume above / below spot) and how
+    it moved since the open
+  - at-the-money implied volatility for calls and puts, and its change since the open
+"""
+from __future__ import annotations
+
+from datetime import datetime, time as dtime, timedelta
+
+FLOW_WINDOW_MIN = 15
+FLOW_OPEN = dtime(9, 35)      # opening snapshot: first one from 9:35 (5 minutes of volume)
+FLOW_LATE = dtime(9, 45)      # a first snapshot after this is labelled as a late start
+FLOW_KEEP = 16                # snapshots kept per ticker (with 2-min refreshes: about 30 minutes)
+LEAN_PCR = (0.8, 1.25)        # window put/call below / above this = call / put leaning
+
+
+def snapshot(rows: list[dict], spot: float, now: datetime) -> dict | None:
+    """rows: fetch_chain_greeks output with 'vol', 'oi', 'mark', 'delta', 'iv'."""
+    c = {}
+    for r in rows:
+        if r.get("vol") is None:
+            continue
+        c[(r["type"], r["strike"])] = {"vol": r["vol"], "oi": r.get("oi") or 0.0, "mark": r.get("mark"),
+                                       "delta": r.get("delta"), "iv": r.get("iv")}
+    return {"t": now, "spot": spot, "c": c} if c else None
+
+
+def update_flow(st: dict, rows: list[dict], spot: float, now: datetime) -> None:
+    snap = snapshot(rows, spot, now)
+    if snap is None or now.time() < dtime(9, 30):
+        return
+    f = st.get("flow")
+    if not f or f["day"] != now.date():
+        f = st["flow"] = {"day": now.date(), "open": None, "snaps": []}
+    f["snaps"].append(snap)
+    del f["snaps"][:-FLOW_KEEP]
+    if f["open"] is None and now.time() >= FLOW_OPEN:
+        f["open"] = dict(snap, late=now.time() > FLOW_LATE)
+
+
+def traded(a: dict, b: dict) -> dict:
+    """What traded between snapshot a (older) and b (newer), on the contracts both hold."""
+    out = {"cv": 0.0, "pv": 0.0, "cprem": 0.0, "pprem": 0.0, "delta": 0.0, "hot": [], "min": 0.0}
+    out["min"] = (b["t"] - a["t"]).total_seconds() / 60.0
+    for k, nb in b["c"].items():
+        na = a["c"].get(k)
+        if na is None:
+            continue
+        dv = max(0.0, nb["vol"] - na["vol"])
+        if dv <= 0:
+            continue
+        kind = "cv" if k[0] == "call" else "pv"
+        out[kind] += dv
+        if nb["mark"] is not None:
+            out["cprem" if k[0] == "call" else "pprem"] += dv * nb["mark"] * 100
+        if nb["delta"] is not None:
+            out["delta"] += dv * nb["delta"] * 100
+        out["hot"].append({"type": k[0], "strike": k[1], "dv": dv, "vol": nb["vol"], "oi": nb["oi"]})
+    out["hot"].sort(key=lambda h: -h["dv"])
+    out["pcr"] = out["pv"] / out["cv"] if out["cv"] > 0 else None
+    return out
+
+
+def walls(s: dict) -> dict:
+    """Call wall: call strike at/above spot with the most open interest + today's volume; put wall
+    mirrors it below spot."""
+    out = {}
+    for side, ok in (("call", lambda k: k >= s["spot"]), ("put", lambda k: k <= s["spot"])):
+        cands = [(v["oi"] + v["vol"], k[1]) for k, v in s["c"].items() if k[0] == side and ok(k[1])]
+        out[side] = max(cands)[1] if cands else None
+    return out
+
+
+def atm_iv(s: dict) -> tuple[float | None, float | None]:
+    strikes = sorted({k[1] for k in s["c"]}, key=lambda x: abs(x - s["spot"]))
+    for k in strikes:
+        c, p = s["c"].get(("call", k)), s["c"].get(("put", k))
+        if c and p and c["iv"] is not None and p["iv"] is not None:
+            return c["iv"], p["iv"]
+    return None, None
+
+
+def day_totals(s: dict) -> dict:
+    cv = sum(v["vol"] for k, v in s["c"].items() if k[0] == "call")
+    pv = sum(v["vol"] for k, v in s["c"].items() if k[0] == "put")
+    return {"cv": cv, "pv": pv, "pcr": pv / cv if cv > 0 else None}
+
+
+def summary(st: dict, now: datetime) -> dict | None:
+    """Everything the report shows for one ticker, or None before the first snapshot."""
+    f = st.get("flow")
+    if not f or not f["snaps"]:
+        return None
+    snaps, last, op = f["snaps"], f["snaps"][-1], f.get("open")
+    target = last["t"] - timedelta(minutes=FLOW_WINDOW_MIN)
+    older = [s for s in snaps[:-1] if s["t"] <= target] or snaps[:-1]
+    win = traded(older[-1], last) if older else None
+    since = traded(op, last) if op and op is not last else None
+    out = {"t": last["t"], "spot": last["spot"], "today": day_totals(last), "window": win, "since_open": since,
+           "open": op, "walls": walls(last), "walls_open": walls(op) if op else None,
+           "iv": atm_iv(last), "iv_open": atm_iv(op) if op else (None, None)}
+    out["lean"] = lean(win)
+    return out
+
+
+def lean(w: dict | None) -> str:
+    """Which way the latest window's flow leans: put/call ratio, premium and net delta must agree."""
+    if not w or w["pcr"] is None or (w["cv"] + w["pv"]) <= 0:
+        return "not enough flow yet"
+    calls = w["pcr"] < LEAN_PCR[0] and w["cprem"] > w["pprem"] and w["delta"] > 0
+    puts = w["pcr"] > LEAN_PCR[1] and w["pprem"] > w["cprem"] and w["delta"] < 0
+    return "Calls (bullish flow)" if calls else "Puts (bearish / hedging flow)" if puts else "Mixed"

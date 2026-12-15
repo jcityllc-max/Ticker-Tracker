@@ -18,6 +18,7 @@ import os
 from datetime import datetime, timedelta
 
 import take_action_engine as eng
+import options_flow as oflow
 
 REFRESH_S = 300
 NO_FEED = "n/a (no Robinhood feed)"
@@ -137,9 +138,76 @@ def pcr_html(st: dict) -> str:
         out.append(f"<small>{since} {o['ratio']:.2f} → <b>{ch:+.2f}</b> · {flow}</small>")
     else:
         out.append("<small class='muted'>opening value set at 9:35</small>")
+    fs = oflow.summary(st, n["t"])
+    w = fs and fs["window"]
+    if w and w["pcr"] is not None:
+        out.append(f"<small>last {w['min']:.0f} min P/C <b>{w['pcr']:.2f}</b> (puts {_k(w['pv'])} / calls "
+                   f"{_k(w['cv'])}) · flow: {_e(fs['lean'])}</small>")
     if n.get("oi_ratio") is not None:
         out.append(f"<small class='muted'>open-interest P/C {n['oi_ratio']:.2f} (positions held overnight)</small>")
     return "<div class='pcr'>" + "<br>".join(out) + "</div>"
+
+
+def _usd(n: float) -> str:
+    return "$" + _k(n)
+
+
+def _sh(n: float) -> str:
+    return ("+" if n >= 0 else "−") + _k(abs(n)) + " sh"
+
+
+def flow_cells(st: dict) -> list[str]:
+    """One row of the options-flow table (section 4)."""
+    fs = oflow.summary(st, None)
+    if fs is None:
+        return ["<span class='muted'>waiting for the first option-chain snapshot</span>"] + [""] * 6
+    w, so, op, td = fs["window"], fs["since_open"], fs["open"], fs["today"]
+    late = " (started late)" if op and op.get("late") else ""
+    pc = [f"today <b>{td['pcr']:.2f}</b> <small>(puts {_k(td['pv'])} / calls {_k(td['cv'])})</small>"
+          if td["pcr"] is not None else "today n/a"]
+    if so and so["pcr"] is not None:
+        pc.append(f"since {op['t']:%H:%M}{late} <b>{so['pcr']:.2f}</b>")
+    if w and w["pcr"] is not None:
+        pc.append(f"last {w['min']:.0f} min <b>{w['pcr']:.2f}</b>")
+    prem = (f"calls <b>{_usd(w['cprem'])}</b> / puts <b>{_usd(w['pprem'])}</b> <small>(last {w['min']:.0f} min)</small>"
+            if w else "—")
+    if so:
+        prem += f"<br><small>since {op['t']:%H:%M}: calls {_usd(so['cprem'])} / puts {_usd(so['pprem'])}</small>"
+    dl = f"<b>{_sh(w['delta'])}</b> <small>(last {w['min']:.0f} min)</small>" if w else "—"
+    if so:
+        dl += f"<br><small>since {op['t']:%H:%M}: {_sh(so['delta'])}</small>"
+    hot = "—"
+    if w and w["hot"]:
+        hot = "<br>".join(
+            f"${h['strike']:g} {'C' if h['type'] == 'call' else 'P'} +{_k(h['dv'])}"
+            f" <small>(vol/OI {h['vol'] / h['oi']:.1f}{', new positions' if h['vol'] > h['oi'] else ''})</small>"
+            if h["oi"] > 0 else f"${h['strike']:g} {'C' if h['type'] == 'call' else 'P'} +{_k(h['dv'])} <small>(new strike)</small>"
+            for h in w["hot"][:3])
+    wl, wo = fs["walls"], fs["walls_open"] or {}
+    def wall(side):
+        v, o = wl.get(side), wo.get(side)
+        if v is None:
+            return "n/a"
+        moved = f" <small>(open ${o:g})</small>" if o is not None and o != v else ""
+        return f"${v:g}{moved}"
+    walls = f"call wall {wall('call')}<br>put wall {wall('put')}"
+    civ, piv = fs["iv"]
+    ocv, opv = fs["iv_open"]
+    if civ is None:
+        iv = "n/a"
+    else:
+        iv = f"calls {civ * 100:.1f}% / puts {piv * 100:.1f}%"
+        if ocv is not None:
+            iv += f"<br><small>since open: calls {(civ - ocv) * 100:+.1f} / puts {(piv - opv) * 100:+.1f} pts</small>"
+    return ["<br>".join(pc), prem, dl, hot, walls, iv, f"<b>{_e(fs['lean'])}</b><br><small>as of {fs['t']:%H:%M}</small>"]
+
+
+def _flow(tickers, states) -> str:
+    head = ("Ticker", "Put / Call volume", "Premium traded", "Net delta traded (if bought)",
+            "Where contracts are piling in (last 15 min)", "Call wall / Put wall", "At-the-money IV", "Flow lean")
+    rows = [f"<tr><td><b>{_e(sym)}</b></td>" + "".join(f"<td>{c}</td>" for c in flow_cells(states[sym])) + "</tr>"
+            for sym in tickers]
+    return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
 
 def macro_html(macro: dict | None, now: datetime) -> str:
@@ -445,6 +513,14 @@ data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_
 {_section2(tickers, states, now, hold_text)}
 <h2>3. Active Trigger Execution &amp; Parabolic Exit Summary</h2>
 {_section3(tickers, states, now, hold_text)}
+<h2>4. Options Flow: how contracts are shifting</h2>
+{_flow(tickers, states)}
+<p class='note' style='margin-top:4px'>From Robinhood option-chain snapshots every 2 min (nearest expiry, strikes within 8%
+of spot). Volume is the day's running total, so the difference between snapshots is what traded in between. Robinhood
+does not say whether a trade was a buy or a sell: "net delta traded" is the share-equivalent direction IF the
+contracts were bought. vol/OI above 1 = mostly new positions opened today. Walls = strike with the most open interest +
+volume above (calls) / below (puts) spot. Flow lean needs the last-15-min put/call ratio, premium and net delta to
+agree. Information only: never used for signals.</p>
 <h2>Tracked setups today (trigger lock → Parabolic Climax)</h2>
 {_tracking(tickers, states)}
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,

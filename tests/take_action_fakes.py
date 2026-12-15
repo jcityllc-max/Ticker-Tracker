@@ -136,6 +136,7 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
             get_option_market_data_by_id=opt_quote),
         helper=types.SimpleNamespace(request_get=lambda url, kind, payload: [
             {"instrument": u, "gamma": "0.02", "open_interest": 1000 if "call" in u else 800,
+             "adjusted_mark_price": "1.50", "delta": "0.50" if "call" in u else "-0.45", "implied_volatility": "0.60",
              # option volume grows through the day; puts grow faster after 12:00 (hedging flow)
              "volume": str(int(50 + 10 * max(0, (clk.t.hour * 60 + clk.t.minute) - 570)) if "call" in u else
                            int(60 + (8 if clk.t.hour < 12 else 14) * max(0, (clk.t.hour * 60 + clk.t.minute) - 570)))}

@@ -48,6 +48,7 @@ import robinhood_executor as ex
 import ta_signals as ta
 import take_action_engine as eng
 import take_action_report as report
+import options_flow as flow
 
 # 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
 # Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
@@ -75,7 +76,7 @@ STRIKE_OFFSET_MAX_PCT = 0.02  # ... but never more than 2% of the stock price aw
 HOLD_SCHEDULE = ((dtime(12, 0), 15 * 60),   # opening bell to noon
                  (dtime(15, 31), 5 * 60),   # noon to 3:30 PM
                  (dtime(23, 59), 2 * 60))   # 3:31 PM to the close
-CHAIN_REFRESH_S = 300
+CHAIN_REFRESH_S = 120     # option chain (gamma, put/call, options flow) every 2 min
 PCR_OPEN = dtime(9, 35)     # put/call ratio "opening bell" value: first reading from 9:35
 PCR_LATE = dtime(9, 45)     # a first reading after this is labelled as a late start
 NEWS_REFRESH_S = 900        # Robinhood news headlines per ticker, refreshed every 15 min (report only)
@@ -225,6 +226,14 @@ def fetch_daily(tickers: list[str], now: datetime) -> dict[str, dict]:
     return out
 
 
+def _num(value) -> float | None:
+    """A signed number (put delta is negative), or None."""
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
     """Nearest expiration's strikes near spot: [{'strike','type','gamma','oi'}] for the engine."""
     expiration = ex.nearest_expiration(ticker)
@@ -239,14 +248,17 @@ def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
             continue
         vol = md.get("volume")
         rows.append({"strike": float(i["strike_price"]), "type": i["type"], "gamma": gamma, "oi": float(oi),
-                     "vol": float(vol) if vol not in (None, "") else None})
+                     "vol": float(vol) if vol not in (None, "") else None,
+                     "mark": ex._price(md.get("adjusted_mark_price") or md.get("mark_price")),
+                     "delta": _num(md.get("delta")), "iv": ex._price(md.get("implied_volatility"))})
     return expiration, rows
 
 
 def pcr_reading(rows: list[dict]) -> dict | None:
     """Put/call ratio of today's contract volume (and open interest) on the strikes fetched."""
-    if not rows or any(r.get("vol") is None for r in rows):
+    if not rows or all(r.get("vol") is None for r in rows):
         return None
+    rows = [dict(r, vol=r.get("vol") or 0.0) for r in rows]   # a contract with no volume field = none traded
     pv = sum(r["vol"] for r in rows if r["type"] == "put")
     cv = sum(r["vol"] for r in rows if r["type"] == "call")
     po = sum(r["oi"] for r in rows if r["type"] == "put")
@@ -261,8 +273,8 @@ def update_pcr(st: dict, rows: list[dict], now: datetime) -> None:
     The opening value is the first reading from PCR_OPEN (9:35, after 5 minutes of volume); a
     report started later uses its first reading and says so."""
     r = pcr_reading(rows)
-    if r is None or not ex.market_open(now):
-        return
+    if r is None or now.time() < ex.MARKET_OPEN or now.weekday() >= 5:
+        return   # after the close the day's final volumes still count
     r["t"] = now
     p = st.get("pcr")
     if not p or p["day"] != now.date():
@@ -1311,6 +1323,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     try:
                         exp, chains[sym] = fetch_chain_greeks(sym, spot)
                         update_pcr(states[sym], chains[sym], now)
+                        flow.update_flow(states[sym], chains[sym], spot, now)
                         if not chains[sym]:
                             say(sym, "DATA", f"no gamma/OI rows for {exp}; gamma shown as Flip Zone at spot")
                     except Exception as e:
@@ -1439,12 +1452,23 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     if after:   # after the close: keep the last session values, show the after-hours price
                         if states[sym]["row"]:
                             states[sym]["row"]["live_spot"] = spot
+                        fl = states[sym].get("flow")
+                        if not (fl and fl["day"] == now.date() and fl["snaps"][-1]["t"].time() >= ex.MARKET_CLOSE) \
+                                and now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
+                            chain_at[sym] = now.timestamp()   # one snapshot of the day's final option volumes
+                            try:
+                                rows = fetch_chain_greeks(sym, states[sym]["row"]["live_spot"] if states[sym]["row"] else spot)[1]
+                                update_pcr(states[sym], rows, now)
+                                flow.update_flow(states[sym], rows, spot, now)
+                            except Exception as e:
+                                say(sym, "DATA", f"option chain unavailable: {e}")
                         continue
                     if now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
                         chain_at[sym] = now.timestamp()
                         try:
                             chains[sym] = fetch_chain_greeks(sym, spot)[1]
                             update_pcr(states[sym], chains[sym], now)
+                            flow.update_flow(states[sym], chains[sym], spot, now)
                         except Exception as e:
                             chains.setdefault(sym, [])
                             say(sym, "DATA", f"option chain unavailable: {e}")
