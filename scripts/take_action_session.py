@@ -25,7 +25,9 @@ Per ticker, every poll:
     their climax is reached. They are kept through the 11:00 / 15:30 anchor flips (user's rule).
  4. ACTION HOLD: an entry action (Buy Call / Buy Put / Reversal) stays latched for ACTION_HOLD_S
     (5 min): no new entries for that ticker meanwhile. Exits are never delayed by the latch.
- 5. Guardrails: no entries 10:55-11:00 ET (anchor transition) or after 15:45.
+ 5. Guardrails / buy windows (user's rules): options buy 09:33-12:00 and 15:31-15:56 only (pause
+    12:01-15:30); stock buys 09:33 until the 15:57 closing sale; no entries 10:55-11:00 ET (anchor
+    transition) in either mode.
  6. Orders (user's rules): buy only at the midpoint of bid/ask; strike nearest spot + $5 (calls)
     or spot - $5 (puts), capped at 2% of spot. At the Parabolic Climax, sell at midpoint + 10% of
     the midpoint-to-ask spread for up to 60 s, then at the midpoint (then stepped down so it closes).
@@ -34,7 +36,8 @@ Per ticker, every poll:
     Parabolic Climax take-profit, when the option's bid falls STOP_LOSS_PCT (30%) below the entry
     price (stop loss), or when its time limit runs out, set by the ENTRY time:
     09:30-12:00 -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast from the engine
-    is reported in the commentary but does not close the trade. 15:55 is a 0DTE safety close.
+    is reported in the commentary but does not close the trade. Options: 0DTE safety close starts
+    15:57 so everything is sold by 15:58 (user's rule).
 """
 
 import json
@@ -67,8 +70,10 @@ KILL_MINUTES = 2
 REVERSAL_DMX = 35           # a lock is invalidated by a candle closing past VWAP with DMX at -35 / +35
 ACTION_HOLD_S = 300         # a fired entry action stays latched this long
 ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
-ENTRY_END = dtime(15, 45)   # "Now - 3:45 PM (Same-Day Window)"
-ABANDON = dtime(15, 55)     # "At 3:55 PM Close Flip" (0DTE safety close)
+# Buy windows (user's rules), [start, end): options 09:33-12:00 and 15:31-15:56 (pause 12:01-15:30,
+# must sell by 15:58); stock 09:33 until the 15:57 closing sale. The 10:55-11:00 anchor block applies too.
+OPTION_BUY_WINDOWS = ((dtime(9, 33), dtime(12, 1)), (dtime(15, 31), dtime(15, 57)))
+ABANDON = dtime(15, 57)     # options 0DTE safety close: sells start 15:57 so all is out by 15:58
 STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
 STRIKE_OFFSET = 5.0         # calls: strike nearest spot + $5, puts: spot - $5 (user's rule) ...
 STRIKE_OFFSET_MAX_PCT = 0.02  # ... but never more than 2% of the stock price away
@@ -111,6 +116,7 @@ ENTRY_SIGNALS = {"BUY_CALL": "call", "BUY_PUT": "put", "REVERSAL_CALL": "call", 
 # ---- STOCK mode (user's rules; options keep the rules above, which follow the report)
 STOCK_SIGNALS = ("BUY_CALL", "REVERSAL_CALL")   # call signals only: buy shares; put signals are commentary
 STOCK_CLOSE = dtime(15, 57)                     # positions entered after 15:30 are sold at 15:57
+STOCK_BUY_WINDOWS = ((dtime(9, 33), STOCK_CLOSE),)   # stock buys 09:33 until the 15:57 closing sale
 STOCK_STOP_LOSS_PCT = 0.05                      # sell when the share price falls 5% below entry (any time)
 # by ENTRY time: (entered before, min hold s, max hold s); Parabolic Climax exits only after min hold
 STOCK_HOLD_SCHEDULE = ((dtime(10, 1), 0, 30 * 60),        # 09:30-10:00: climax or 30 min
@@ -170,6 +176,22 @@ def plain(md: str) -> str:
     """Engine markdown cell -> one plain line."""
     s = md.replace("<br>↳", " |").replace("**", "").replace("*", "")
     return re.sub(r"\s+", " ", s).strip()
+
+
+def window_text(stock: bool) -> str:
+    wins = STOCK_BUY_WINDOWS if stock else OPTION_BUY_WINDOWS
+    last = lambda t: (datetime.combine(datetime(2000, 1, 1).date(), t) - timedelta(minutes=1)).time()
+    return " and ".join(f"{a:%H:%M}-{last(b):%H:%M}" for a, b in wins)
+
+
+def window_block(now: datetime, stock: bool) -> str | None:
+    """Why no buy may be placed now (user's buy windows + the 11:00 anchor block), or None."""
+    if in_anchor_block(now):
+        return "11:00 anchor transition window (10:55-11:00)"
+    wins = STOCK_BUY_WINDOWS if stock else OPTION_BUY_WINDOWS
+    if any(a <= now.time() < b for a, b in wins):
+        return None
+    return f"outside the {'stock' if stock else 'option'} buy window ({window_text(stock)})"
 
 
 def in_anchor_block(now: datetime) -> bool:
@@ -744,7 +766,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         elif (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
             reason = f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
         elif now.time() >= ABANDON:
-            reason = "ABANDON_3:55"
+            reason = "SAFETY_CLOSE_3:57"
         elif sig == "EXIT_FAST" and not pos.get("exit_fast_noted"):
             pos["exit_fast_noted"] = True
             held = int((now - pos["entry_at"]).total_seconds())
@@ -769,10 +791,8 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     if st["latch_until"] and now < st["latch_until"]:
         left = int((st["latch_until"] - now).total_seconds())
         blocked = f"holding prior action {st['latch_sig']} ({left // 60}:{left % 60:02d} left)"
-    elif in_anchor_block(now):
-        blocked = "11:00 anchor transition window (10:55-11:00)"
-    elif now.time() >= ENTRY_END:
-        blocked = f"past {ENTRY_END:%H:%M} entry window"
+    elif window_block(now, getattr(broker, "stock", False)):
+        blocked = window_block(now, getattr(broker, "stock", False))
     else:
         blocked = broker.entry_block()
     if blocked:
@@ -809,12 +829,14 @@ def hold_text(now: datetime, stock: bool = False) -> str:
     """The holding rule that applies to an entry made now (user's rules, not the engine's HOLDING_PERIODS)."""
     if stock:
         h = stock_hold(now)
+        win = f" (buys {window_text(True)})"
         if h["close_at"]:
-            return f"stock: entered after 15:30, sold at {STOCK_CLOSE:%H:%M}; stop -5%"
+            return f"stock{win}: entered after 15:30, sold at {STOCK_CLOSE:%H:%M}; stop -5%"
         if h["min_hold"]:
-            return f"stock: {h['min_hold'] // 60}-{h['max_hold'] // 60} min (Climax after {h['min_hold'] // 60}); stop -5%"
-        return f"stock: Parabolic Climax or {h['max_hold'] // 60} min; stop -5%"
-    return f"options: Parabolic Climax or {max_hold_seconds(now) // 60} min; stop -30% on the option"
+            return f"stock{win}: {h['min_hold'] // 60}-{h['max_hold'] // 60} min (Climax after {h['min_hold'] // 60}); stop -5%"
+        return f"stock{win}: Parabolic Climax or {h['max_hold'] // 60} min; stop -5%"
+    return (f"options (buys {window_text(False)}; all sold by 15:58): Parabolic Climax or "
+            f"{max_hold_seconds(now) // 60} min; stop -30% on the option")
 
 
 def write_report_page(path: str, tickers: list[str], states: dict, now: datetime, mode: str,
@@ -1024,7 +1046,7 @@ class LiveBroker:
         now = ex._now()
         if self.stopped:
             return {"status": "STOPPED"}
-        if not ex.market_open(now) or now.time() >= ENTRY_END or in_anchor_block(now):
+        if not ex.market_open(now) or window_block(now, False):
             return {"status": "OUTSIDE_ENTRY_WINDOW"}
         opt = ctx["opt"]  # always the approved midpoint limit: never pays more than you approved
         order = ex.rh.orders.order_buy_option_limit(**ex._acct(),
@@ -1219,7 +1241,7 @@ class StockLiveBroker(LiveBroker):
         now = ex._now()
         if self.stopped:
             return {"status": "STOPPED"}
-        if not ex.market_open(now) or now.time() >= ENTRY_END or in_anchor_block(now):
+        if not ex.market_open(now) or window_block(now, True):
             return {"status": "OUTSIDE_ENTRY_WINDOW"}
         res = ex.buy_stock_limit(sym, self.qty, ctx["limit"])
         return {"status": "FILLED" if res["held"] else "NOT_FILLED", "held": res["held"],
@@ -1280,8 +1302,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
             f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)")
     say("-", "RULES", f"trigger locks on a 5-min candle close with the setup intact (Parabolic Climax stated then and tracked; "
         f"invalidated by a reversal candle: close past VWAP, DMX past {REVERSAL_DMX}) | entry action held "
-        f"{ACTION_HOLD_S // 60}:00 | no entries {ANCHOR_BLOCK[0]:%H:%M}-{ANCHOR_BLOCK[1]:%H:%M} or after "
-        f"{ENTRY_END:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
+        f"{ACTION_HOLD_S // 60}:00 | buys {window_text(stock)}, never {ANCHOR_BLOCK[0]:%H:%M}-"
+        f"{ANCHOR_BLOCK[1]:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
         f"(12:00-15:30), 2 min (15:31+); stop loss when the option bid is {int(round(stop_loss_pct * 100))}% "
         f"below entry; Exit Fast is commentary only")
     broker.stop_loss_pct = stop_loss_pct

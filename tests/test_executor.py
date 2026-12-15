@@ -370,6 +370,52 @@ finally:
             os.environ[k] = v
 ok("account: live trading refuses to start without RH_ACCOUNT_NUMBER (never the default account by accident)", refused)
 
-TOTAL = 42
+# ---------------------------------------------------------------- auto-start (user's choice: Windows Task Scheduler)
+import phone_approval as _pa
+import take_action_session as _tas
+class _FakeApprover:
+    def __init__(s, fail=False): s.sent, s.fail = [], fail
+    def notify(s, title, message, **k):
+        if s.fail:
+            raise OSError("offline")
+        s.sent.append((title, message))
+_runs = []
+_saved_env = {k: os.environ.pop(k, None) for k in ("RH_ACCOUNT_NUMBER", "LIVE_AUTO_START")}
+_real_from_env, _real_run = _pa.PhoneApprover.from_env, _tas.run_take_action
+_tas.run_take_action = lambda *a, **k: _runs.append(k)
+def _auto(env_yes, fail=False):
+    fa = _FakeApprover(fail)
+    _pa.PhoneApprover.from_env = classmethod(lambda cls, **k: fa)
+    os.environ["RH_ACCOUNT_NUMBER"] = "568250930"
+    if env_yes:
+        os.environ["LIVE_AUTO_START"] = "yes"
+    else:
+        os.environ.pop("LIVE_AUTO_START", None)
+    n = len(_runs)
+    rc = ex.main(["--live", "--take-action", "--stock", "--tickers", "TSLA", "--auto-start"])
+    return rc, len(_runs) > n, fa
+try:
+    rc0, ran0, fa0 = _auto(False)
+    rc1, ran1, fa1 = _auto(True)
+    rc2, ran2, fa2 = _auto(True, fail=True)
+    try:
+        ex.main(["--paper", "--take-action", "--auto-start"]); paper_refused = False
+    except SystemExit as e:
+        paper_refused = e.code == 2
+finally:
+    _pa.PhoneApprover.from_env, _tas.run_take_action = _real_from_env, _real_run
+    for k in ("RH_ACCOUNT_NUMBER", "LIVE_AUTO_START"):
+        os.environ.pop(k, None)
+    for k, v in _saved_env.items():
+        if v is not None:
+            os.environ[k] = v
+ok("auto-start: refused unless the owner put LIVE_AUTO_START=yes in .env", rc0 == 1 and not ran0 and not fa0.sent)
+ok("auto-start: with the opt-in it starts live without typing LIVE and tells the phone first (approvals unchanged)",
+   rc1 == 0 and ran1 and fa1.sent and "auto-started" in fa1.sent[0][0] and "Approve" in fa1.sent[0][1]
+   and _runs[-1]["approver"] is fa1 and _runs[-1]["stock"] is True, (rc1, fa1.sent))
+ok("auto-start: phone unreachable -> nothing starts; --auto-start is refused outside live take-action",
+   rc2 == 1 and not ran2 and paper_refused)
+
+TOTAL = 45
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `113/113 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `114/114 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -67,8 +67,13 @@ days and take several minutes; run them in the background. Add a test to the fak
 - Live trading requires `RH_ACCOUNT_NUMBER` (the user's dedicated account) and refuses to start
   without it; every order, buying-power and position call passes it via `_acct()`. Never route
   orders to the default account.
-- Live start requires typing `LIVE` in an interactive terminal. Claude must never answer that
-  prompt, set the NTFY variables, or tap/post approvals on the user's behalf.
+- Live start requires typing `LIVE` in an interactive terminal, unless the user opted in to
+  unattended start (user's choice): `--auto-start` (only with `--live --take-action`) skips the typed
+  prompt ONLY when the user's own `.env` has `LIVE_AUTO_START=yes`, and first sends a phone message
+  "Live session auto-started" (if it cannot reach the phone, nothing starts). Used by
+  `start_live_stock.bat` from Windows Task Scheduler (weekdays 9:10). Per-trade phone approval is
+  unchanged. Claude must never answer the LIVE prompt, set `LIVE_AUTO_START` or the NTFY variables,
+  create the scheduled task, or tap/post approvals on the user's behalf.
 - The technical-signal engine (`--watch`) is **paper only**: refused without `--paper`. Do not
   wire it into live order placement until the user approves that after reviewing paper results.
 - Strategy thresholds are the user's starter choices (all in `SignalConfig`): ADX(14) >= 25,
@@ -128,14 +133,18 @@ days and take several minutes; run them in the background. Add a test to the fak
   after 15 min and crossed their trigger before the kill 11-17% at every DMX level; the user wants
   ~65% confidence, so DMX was NOT loosened below +35. Re-test before loosening any momentum level. The locked climax is for tracking; a trade's
   exit target is still the engine's `call_tp` / `put_tp` at entry. A fired entry action is held
-  `ACTION_HOLD_S` = 5 min (no new entries for that ticker). No entries 10:55-11:00 ET or after 15:45.
+  `ACTION_HOLD_S` = 5 min (no new entries for that ticker). BUY WINDOWS (user's rules, paper and
+  live, `window_block` / `window_text`): options buy 09:33-12:00 and 15:31-15:56 only (pause
+  12:01-15:30, `OPTION_BUY_WINDOWS`); stock buys 09:33 until the 15:57 closing sale
+  (`STOCK_BUY_WINDOWS`); never 10:55-11:00 (anchor block). Re-checked after phone approval.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
   Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit; or at
   the stop loss (user's rule): the option's bid falls `STOP_LOSS_PCT` = 30% below the entry
   price (`--stop-loss-pct`; stop price rounded to cents; checked every poll, so the sell can land
   a little past 30%); else at a time limit set by the ENTRY time (`HOLD_SCHEDULE`): 09:30-12:00
   -> 15 min, 12:00-15:30 -> 5 min, 15:31-16:00 -> 2 min. Exit Fast is commentary only and never
-  closes a trade. 15:55 is a 0DTE safety close.
+  closes a trade. Options 0DTE safety close starts at `ABANDON` 15:57 (reason `SAFETY_CLOSE_3:57`)
+  so everything is sold by 15:58 (user's rule).
 - Take Action order prices (user's rules): buy only at the bid/ask midpoint (paper assumes the
   midpoint fills; live leaves it unfilled and cancels). Strike = listed strike nearest spot + $5
   for calls / spot - $5 for puts, the offset capped at 2% of spot (`target_strike`,

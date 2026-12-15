@@ -1137,6 +1137,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="--take-action options: exit when the option bid is this %% below entry (default 30)")
     parser.add_argument("--stock-stop-loss-pct", type=float, default=5.0,
                         help="--take-action --stock: exit when the share price is this %% below entry (default 5)")
+    parser.add_argument("--auto-start", action="store_true",
+                        help="--live --take-action: start without typing LIVE (for Windows Task Scheduler). Needs "
+                             "LIVE_AUTO_START=yes in .env; every buy still needs Approve on the phone")
     parser.add_argument("--stock", action="store_true",
                         help="--take-action: trade SHARES on call signals instead of options (stock exit schedule)")
     parser.add_argument("--report", action="store_true",
@@ -1168,6 +1171,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.take_action and not (args.paper or args.live):
         parser.error("--take-action needs --paper or --live")
+    if args.auto_start and not (args.live and args.take_action):
+        parser.error("--auto-start is only for --live --take-action")
     if args.take_action:
         import take_action_session  # needs pandas/numpy
         if args.paper:
@@ -1189,7 +1194,22 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LIVE TRADING with REAL money in account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
               f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
-        if not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
+        if args.auto_start:
+            # Unattended start (user's choice): the owner opts in by writing LIVE_AUTO_START=yes in
+            # their own .env. Per-trade phone approval is unchanged; the phone is told the session
+            # started, and if that message cannot be sent nothing starts.
+            if os.getenv("LIVE_AUTO_START", "").strip().lower() != "yes":
+                print("Not started: --auto-start needs LIVE_AUTO_START=yes in .env (your own opt-in).")
+                return 1
+            try:
+                approver.notify("Live session auto-started",
+                                f"REAL money, account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
+                                f"{what}. Every buy waits for your Approve. Reply STOP to halt.", priority=4)
+            except Exception as e:
+                print(f"Not started: could not reach your phone ({str(e)[:80]}).")
+                return 1
+            print("Auto-start: LIVE_AUTO_START=yes in .env; phone notified.")
+        elif not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
             print("Not started.")
             return 1
         take_action_session.run_take_action(

@@ -304,7 +304,19 @@ ok("session: a morning trade without a climax is held the full 15 min",
 e_times = [datetime.strptime("2026-12-09 " + l[:8], "%Y-%m-%d %H:%M:%S") for l in entries]
 ok("session: entries at least 5:00 apart (action held 5 min, new lock needed)",
    all((b - a).total_seconds() >= 300 for a, b in zip(e_times, e_times[1:])), entries)
-ok("session: no entries 10:55-11:00 or after 15:45", not any("10:55" <= l[:5] < "11:00" or l[:5] >= "15:45" for l in entries), entries)
+ok("session: option buys only 09:33-12:00 and 15:31-15:56, never 10:55-11:00",
+   entries and all(("09:33" <= l[:5] <= "12:00" or "15:31" <= l[:5] <= "15:56") and not ("10:55" <= l[:5] < "11:00")
+                   for l in entries), entries)
+_d = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=EST)
+ok("buy windows: options 09:33-12:00 + 15:31-15:56, stock 09:33-15:56; 3:57 safety close (all out by 3:58)",
+   tas.window_block(_d(9, 32), False) and not tas.window_block(_d(9, 33), False) and not tas.window_block(_d(12, 0), False)
+   and tas.window_block(_d(12, 1), False) and tas.window_block(_d(15, 30), False) and not tas.window_block(_d(15, 31), False)
+   and not tas.window_block(_d(15, 56), False) and tas.window_block(_d(15, 57), False)
+   and tas.window_block(_d(10, 57), False) and tas.window_block(_d(10, 57), True)
+   and tas.window_block(_d(9, 32), True) and not tas.window_block(_d(13, 0), True) and not tas.window_block(_d(15, 56), True)
+   and tas.window_block(_d(15, 57), True) and tas.ABANDON == tas.dtime(15, 57)
+   and tas.window_text(False) == "09:33-12:00 and 15:31-15:56" and tas.window_text(True) == "09:33-15:56",
+   (tas.window_block(_d(12, 1), False), tas.window_text(False)))
 ok("session: REPORT table printed with DMX/ADX/Gamma/action columns",
    any("DMX" in l and "ADX" in l and "0G" in l and ("C>" in l) for l in lines))
 ok("session: ends after the close with a summary", any("SUMMARY" in l for l in lines) and any("market closed" in l for l in lines))
@@ -466,7 +478,7 @@ ok("stock paper: put signals are commentary only (no short sales, no entries)", 
 
 ok("paper/live sessions also write the report page (stock session shows the stock holding rule)",
    os.path.exists(rep_stock) and "Live 0DTE Multi-Asset Scalp Matrix" in open(rep_stock, encoding="utf-8").read()
-   and "stock: " in open(rep_stock, encoding="utf-8").read())
+   and "stock (buys 09:33-15:56)" in open(rep_stock, encoding="utf-8").read())
 
 def run_report_sim(mkt, start, patch=None, **kw):
     clk = Clock(start)
@@ -634,6 +646,6 @@ ok("report: supply / demand walls column filled in a session from the hourly his
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 113
+TOTAL = 114
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
