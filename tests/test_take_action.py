@@ -397,7 +397,8 @@ ok("action column: Wait shows both projected triggers with their projected Parab
    and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
+ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 71
+TOTAL = 72
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

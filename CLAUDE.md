@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `71/71 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `72/72 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -144,7 +144,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
 - Displayed report (user's request): `scripts/take_action_report.py` renders the user's three
   sections (Take Action summary, 0DTE scalp matrix, active triggers) as HTML with a 5-min
-  `meta refresh`; written atomically. Each ticker shows its setup / lock status (locked trigger +
+  `meta refresh`; written atomically. Table headers are sticky (each freezes while its table is on screen; user's request). Each ticker shows its setup / lock status (locked trigger +
   stated Parabolic Climax + distance, setup forming, or what is missing) and a "Tracked setups
   today" table lists every lock with its status. Algorithmic Action column (user's rules,
   `action_view`): engine Buy -> trigger + climax stated at lock; engine Reversal -> stated with NO

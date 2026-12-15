@@ -354,7 +354,9 @@ h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .meta{color:#5b6475;font-size:13px;margin-bottom:8px}
 table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
 th,td{border:1px solid #d9dde5;padding:5px 7px;vertical-align:top;text-align:left}
-th{background:#eef1f6;font-weight:600}
+th{background:#eef1f6;font-weight:600;position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px #c5cbd6}
+/* frozen header (user's request): each table's header sticks while that table is on screen,
+   then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
 tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-child,li.put{border-left:4px solid #d64545}
 tr.exit td:first-child,li.exit{border-left:4px solid #e08a00}
