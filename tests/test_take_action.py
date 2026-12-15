@@ -353,7 +353,7 @@ bp, bl, bc, _ = run_report_sim(up, at(15, 50), patch=broken, days=1)
 ok("report: a news/earnings failure shows 'unavailable' and the report keeps updating",
    len(bp) >= 3 and "news unavailable" in bp[-1][1] and "earnings unavailable" in bp[-1][1] and bc == [])
 import take_action_report as tar
-av = lambda st, **r: tar.action_view(st, dict({"signal_code": "WAIT", "live_spot": 668.0, "call_trigger": 680.0,
+av = lambda st, **r: tar.action_view(st, dict({"signal_code": "WAIT", "live_spot": 668.0, "vwap": 667.0, "call_trigger": 680.0,
     "put_trigger": 664.0, "call_tp": 690.0, "put_tp": 650.0,
     "action_md": "⏸️ **Wait** *(Delayed: Put | Trapped between Put < $664.00 and Call > $680.00)*"}, **r), at(12, 10))[0]
 lk = {"side": "put", "price": 664.64, "climax": 657.64, "candle": at(12, 5), "status": "ACTIVE", "status_at": at(12, 5),
@@ -372,10 +372,14 @@ v_rev = av({"tracked": []}, signal_code="REVERSAL_CALL",
 ok("action column: engine reversal is stated explicitly without a Parabolic Climax",
    "Reversal Detected (Put → Call)" in v_rev and "$690.00" not in v_rev and "Climax <b>" not in v_rev, v_rev)
 v_wait = av({"tracked": [dict(lk, status="CLEARED", status_at=None)]})
-ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "locked" not in v_wait, v_wait)
+ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "trigger locked &" not in v_wait
+   and "leaning Call" in v_wait, v_wait)
+ok("action column: Wait shows both projected triggers with their projected Parabolic Climax (marked not locked)",
+   "not locked" in v_wait and "Call &gt; $680.00 → Parabolic Climax $690.00" in v_wait
+   and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 
-TOTAL = 67
+TOTAL = 68
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

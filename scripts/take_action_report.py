@@ -189,10 +189,15 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
         return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>↳ {frm.lower()} lock "
                 f"{_money(last['price'])} invalidated<br>⏸️ <b>Wait</b>: {to.lower()} direction not validated; its "
                 f"Parabolic Climax is stated once a {to.lower()} trigger locks", "exit", True)
+    lean = "Call" if spot >= row["vwap"] else "Put"
+    projected = (f"<br>↳ <small>Projected if it locks now (not locked):</small><br>&nbsp;&nbsp;Call &gt; "
+                 f"{_money(row['call_trigger'])} → Parabolic Climax {_money(row['call_tp'])}<br>&nbsp;&nbsp;Put &lt; "
+                 f"{_money(row['put_trigger'])} → Parabolic Climax {_money(row['put_tp'])}")
     if last and last["status"] == "CLIMAX":
         return (f"✅ <b>{last['side'].capitalize()} setup reached its Parabolic Climax {_money(last['climax'])}</b> "
-                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock", "wait", False)
-    return _e(_plain(row["action_md"])), "wait", False
+                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock (leaning {lean}){projected}",
+                "wait", False)
+    return f"⏸️ <b>Wait</b>: no trigger locked (leaning {lean}, {'above' if lean == 'Call' else 'below'} VWAP){projected}", "wait", False
 
 
 def _climax(row: dict, st: dict, side: str) -> str:

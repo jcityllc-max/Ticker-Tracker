@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `67/67 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `68/68 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -148,7 +148,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   `action_view`): engine Buy -> trigger + climax stated at lock; engine Reversal -> stated with NO
   climax until the new direction locks; a live lock -> "trigger locked" + its climax instead of
   Wait; an invalidated lock -> "Reversal Detected (Call -> Put)" + Wait, no climax; Wait only when
-  no trigger is locked. `--report` (`run_report`) is report-only (`ReportBroker`
+  no trigger is locked, and then shows the lean (side of VWAP) and both directions' projected
+  trigger + projected Parabolic Climax, marked "not locked" (user's request). `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session (started late or after the close, `catch_up` first replays today's completed candles
