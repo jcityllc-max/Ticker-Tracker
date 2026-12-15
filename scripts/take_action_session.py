@@ -49,7 +49,6 @@ import ta_signals as ta
 import take_action_engine as eng
 import take_action_report as report
 import options_flow as flow
-import skew
 
 # 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
 # Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
@@ -683,6 +682,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     }
     row = eng.evaluate_ticker_row(item, anchor)
     st["row"] = row
+    st["bars"] = bars          # completed 5-min candles, for the supply / demand zone column
     update_locks(st, now, spot, today[-1], vwap, row["dmx"], row, say, sym)
     track_locks(st, now, spot, row["signal_code"], say, sym)
     if getattr(broker, "momentum", False) if momentum is None else momentum:
@@ -1333,9 +1333,6 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                 try:
                     step(sym, states[sym], now, spot, bars[sym], daily[sym], chains.get(sym, []), broker, say,
                          forming=forming.get(sym))
-                    r = skew.record(states[sym], now, spot)
-                    if r:
-                        skew.log_reading(log_dir, sym, r)
                 except Exception as e:
                     say(sym, "ERROR", f"evaluation failed: {e}")
 
@@ -1479,9 +1476,6 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     try:
                         step(sym, states[sym], now, spot, bars[sym], d, chains.get(sym, []), broker, say,
                              forming=forming.get(sym))
-                        r = skew.record(states[sym], now, spot)
-                        if r:
-                            skew.log_reading(os.path.dirname(path) or "logs", sym, r)
                     except Exception as e:
                         say(sym, "ERROR", f"evaluation failed: {e}")
                 interval = active_every_s if ex.market_open(now) else every_s

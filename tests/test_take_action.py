@@ -223,32 +223,55 @@ ok("flow: a late start says so; nothing before 9:30", of.summary(stl2, None)["op
    and (of.update_flow(tas.new_state(), ch(100.0, 1.0, 1.0), 100.0, at(9, 20)) or True)
    and "flow" not in (lambda x: (of.update_flow(x, ch(100.0, 1.0, 1.0), 100.0, at(9, 20)), x)[1])(tas.new_state()))
 
-# ---------------------------------------------------------------- directional skew (user's request)
-import skew as sk
-stf["pcr"] = {"day": at(9, 0).date(), "open": {"ratio": 1.2, "t": at(9, 36)}, "now": {"ratio": 0.9, "t": at(9, 55)}}
-vs = sk.votes(stf)
-ok("skew: options-flow votes (flow, put/call change, net delta, IV skew, new strikes); price clues are not votes",
-   [k for k, _, _ in vs] == ["flow", "p/c", "delta", "iv skew", "strikes"]
-   and dict((k, v) for k, v, _ in vs) == {"flow": 1, "p/c": 1, "delta": 1, "iv skew": 1, "strikes": 1}, vs)
-ok("skew: label shows side, strength and the vote count",
-   sk.label(5, 5) == "Bullish skew (+5 of 5)" and sk.label(-2, 5) == "Bearish lean (-2 of 5)"
-   and sk.label(1, 4) == "Bullish (+1 of 4)" and sk.label(0, 0) == "waiting for options data")
-sth = tas.new_state(); sth["flow"] = stf["flow"]; sth["pcr"] = stf["pcr"]
-taken = [sk.record(sth, at(10, m, sec), px) for m, sec, px in
-         ((0, 5, 100.0), (0, 40, 100.5), (3, 0, 99.0), (5, 5, 101.0), (10, 5, 100.0), (15, 5, 102.0), (20, 5, 99.0))]
-ok("skew: one reading per 5-minute slot", [r is not None for r in taken] == [True, False, False, True, True, True, True]
-   and [r["t"] for r in sth["skew_hist"]] == [at(10, 0), at(10, 5), at(10, 10), at(10, 15), at(10, 20)])
-ok("skew: scorecard checks each strong reading 15 min later (+5 at 100 -> 102 right; at 101 -> 99 wrong)",
-   sk.scoreboard(sth) == (1, 2), sk.scoreboard(sth))
-tmpd = tempfile.mkdtemp()
-sk.log_reading(tmpd, "TSLA", sth["skew_hist"][0])
-lg = open(os.path.join(tmpd, "skew_2026-12-09.jsonl")).read()
-ok("skew: every reading is logged to logs/skew_<date>.jsonl for measuring the hit rate over weeks",
-   '"sym": "TSLA"' in lg and '"score": 5' in lg and '"flow": 1' in lg, lg)
-shh = tar_.skew_html(sth, {"gamma": {"gamma_state": "Negative Gamma", "zero_gamma_level": 98.0}})
-ok("skew: column shows the label, each vote, run/stall context and today's scorecard",
-   "Bullish skew (+5 of 5)" in shh and "▲" in shh and "zero gamma $98.00" in shh and "call wall $105" in shh
-   and "Scorecard today: right 1 of 2 (50%)" in shh, shh)
+# ---------------------------------------------------------------- supply / demand zones (user's request)
+import zones as zn
+from datetime import date as _date
+def zb(d, hh, mm, o, h, l, c, v):
+    return {"t": datetime(2026, 12, d, hh, mm, tzinfo=EST), "open": o, "high": h, "low": l, "close": c, "volume": v}
+hist = []
+for d in (7, 8):                          # two prior days, 78 candles each
+    for k in range(78):
+        t0 = datetime(2026, 12, d, 9, 30, tzinfo=EST) + timedelta(minutes=5 * k)
+        base = 100.0 + (2.0 if d == 8 else 0.0) + (k % 10) * 0.1
+        hist.append({"t": t0, "open": base, "high": base + 0.3, "low": base - 0.3, "close": base + 0.05,
+                     "volume": 1000.0 + (5000.0 if 30 <= k <= 33 else 0.0)})
+today = [zb(9, 9, 30 + 5 * k, 102.5, 102.9 + 0.05 * k, 102.2, 102.6, 2000.0) for k in range(6)] + \
+        [zb(9, 10, 0, 102.6, 103.0, 102.4, 102.8, 6000.0)]
+zs_ = zn.levels(hist + today, _date(2026, 12, 9))
+kinds = {z["kind"] for z in zs_}
+ok("zones: prior-day high/low/close, opening range, multi-day low and volume nodes; levels within 0.1% merge "
+   "(opening-range high 103.15 merged into the stronger prior-day high 103.20)",
+   {"pdh", "pdl", "pdc", "orl", "wkl", "hvn"} <= kinds and "orh" not in kinds and all(
+   abs(a["price"] / b["price"] - 1) > zn.MERGE_PCT for a, b in zip(zs_, zs_[1:])), zs_)
+sup, dem = zn.nearest(zs_, 102.8)
+ok("zones: nearest supply above and demand below price", sup and sup["price"] > 102.8 and dem and dem["price"] < 102.8,
+   (sup, dem))
+vr_ = zn.volume_ratios(hist + today, _date(2026, 12, 9))
+ok("zones: RVOL = today's volume vs the prior days by the same time; last candle vs its 20-candle avg",
+   abs(vr_["rvol"] - (6 * 2000 + 6000) / 7000.0) < 1e-9 and vr_["bar"] > 2.0, vr_)
+ob = [zb(9, 11, 5 * k, 100, 100.5, 99.5, c, 1000) for k, c in enumerate((100.0, 100.1, 100.3, 100.2))]
+ok("zones: a close 0.15% beyond a supply zone is a breach; 0.5 ATR back is a reject; neither is a stall",
+   zn.outcome(ob, 0, "supply", 100.1, 1.0) == "breach" and zn.outcome(ob, 0, "supply", 100.6, 0.2) == "reject"
+   and zn.outcome(ob, 0, "supply", 100.25, 5.0) == "stall" and zn.reached(ob, 0, "supply", 100.5)
+   and not zn.reached(ob, 0, "supply", 101.0))
+ev_ = [{"type": "test", "group": "prior-day", "vol": "heavy", "dmx": "toward", "res": r, "day": "x"}
+       for r in ["breach"] * 24 + ["reject"] * 12] + \
+      [{"type": "test", "group": "volume-node", "vol": "normal", "dmx": "neutral", "res": "reject", "day": "x"}] * 5 + \
+      [{"type": "reach", "bucket": "<1", "dmx": "toward", "hit": h, "day": "x"} for h in [True] * 20 + [False] * 20]
+tab = zn.tabulate(ev_)
+od = zn.odds("supply", "pdh", 0.7, 2.0, 50, tab)
+od2 = zn.odds("demand", "hvn", 0.7, 1.0, 0, tab)
+ok("zones: reach odds by distance + DMX; breach odds by zone type (volume/DMX split failed out of sample)",
+   od["test_key"] == "prior-day|*|*" and od["test"]["breach"] == 24 and od["reach_key"] == "<1|toward"
+   and od2["test_key"] == "*|*|*" and od2["reach_key"] == "<1|*", (od["test_key"], od2["test_key"]))
+zn._STATS = tab
+zn._STATS["meta"] = {"from": "2026-09-21", "to": "2026-12-15", "tickers": ["A", "B"]}
+stz = tas.new_state(); stz["bars"] = hist + today
+zh = tar_.zone_html(stz, {"live_spot": 102.8, "dmx": {"dmx_score": 50}}, datetime(2026, 12, 9, 10, 6, tzinfo=EST))
+ok("zones: column shows RVOL, supply and demand with distance, ATR and measured odds",
+   "RVOL <b>2.6x</b>" in zh and "▲ Supply $" in zh and "▼ Demand $" in zh and " ATR)" in zh
+   and "if tested: breach " in zh and "coin flip" in zh and "2026-09-21 to 2026-12-15" in zh, zh)
+zn._STATS = None
 
 # ---------------------------------------------------------------- full paper session
 
@@ -482,7 +505,7 @@ ok("report: before 9:30 shows prior close and pre-market price, engine not yet r
    "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
 mid = [p for t, p in pages if at(10, 0) <= t <= at(10, 50)]
 ok("report: in session shows VWAP, triggers with climax exits, projected floor/ceiling, no invented imbalance/news",
-   mid and all("Climax exit $" in p and "VWAP" in p and "Directional Skew (options flow)" in p and "Cross Imbalance" not in p
+   mid and all("Climax exit $" in p and "VWAP" in p and "Supply / Demand Zones" in p and "Cross Imbalance" not in p
                     and "Monitoring FOMC" not in p
                for p in mid), mid[:1])
 ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
@@ -596,9 +619,8 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call " in nw and "class='pcr'" in nw and ("open 09:3" in nw or "started late" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
-ok("report: Directional Skew column filled from options flow in a session",
-   "Directional Skew (options flow)" in nw and ("skew (" in nw or "lean (" in nw or "Neutral (" in nw or "Bullish (" in nw
-   or "Bearish (" in nw), re.sub(r"<[^>]+>", " ", nw[nw.find("Directional Skew"):])[:300])
+ok("report: zones column filled in a session (RVOL, supply / demand)",
+   "RVOL <b>" in nw and ("Supply $" in nw or "Demand $" in nw), re.sub(r"<[^>]+>", " ", nw[nw.find("RVOL"):])[:300])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 

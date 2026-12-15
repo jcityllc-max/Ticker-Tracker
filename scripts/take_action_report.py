@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 import take_action_engine as eng
 import options_flow as oflow
-import skew
+import zones
 
 REFRESH_S = 300
 NO_FEED = "n/a (no Robinhood feed)"
@@ -211,22 +211,46 @@ def _flow(tickers, states) -> str:
     return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
 
-def skew_html(st: dict, row: dict | None) -> str:
-    """Directional Skew column (user's request; replaces the imbalance column): options-flow votes,
-    what can make a move run or stall, and today's live scorecard."""
-    v = skew.votes(st)
-    score = sum(x[1] for x in v)
-    cls = "callt" if score >= 2 else "putt" if score <= -2 else ""
-    out = [f"<b class='{cls}'>{_e(skew.label(score, len(v)))}</b>"]
-    out += [f"<small>{'▲' if s > 0 else '▼' if s < 0 else '·'} {_e(txt)}</small>" for _, s, txt in v]
-    out += [f"<small class='muted'>{_e(c)}</small>" for c in skew.context(st, row)]
-    right, n = skew.scoreboard(st)
-    if n:
-        out.append(f"<small><b>Scorecard today: right {right} of {n} ({100 * right / n:.0f}%)</b> "
-                   f"{skew.SKEW_HORIZON_MIN} min later</small>")
-    elif v:
-        out.append(f"<small class='muted'>scorecard: readings at ±{skew.SKEW_MIN_SCORE} or more are checked "
-                   f"{skew.SKEW_HORIZON_MIN} min later</small>")
+def _odds_txt(o: dict) -> str:
+    parts = []
+    r = o.get("reach")
+    if r:
+        parts.append(f"reach in 30 min <b>{100 * r['hit'] / r['n']:.0f}%</b>"
+                     + (" <small>(DMX pointing away)</small>" if o["dmx"] == "away" else ""))
+    t = o.get("test")
+    if t:
+        parts.append(f"if tested: breach {100 * t['breach'] / t['n']:.0f}% / reject "
+                     f"{100 * t['reject'] / t['n']:.0f}% <small>(n={t['n']})</small>")
+    return " · ".join(parts) if parts else "<span class='muted'>odds not calibrated</span>"
+
+
+def zone_html(st: dict, row: dict | None, now: datetime) -> str:
+    """Volume & Supply / Demand Zones column (user's request; replaced the imbalance / skew column):
+    volume ratios, the nearest supply zone above and demand zone below, distance, and measured odds
+    of reaching / breaching / rejecting them (zones.py, zone_stats.json)."""
+    bars, row = st.get("bars"), row or {}
+    if not bars or not row:
+        return "<span class='muted'>waiting for session candles</span>"
+    v = zones.view(bars, now.date(), row["live_spot"], (row.get("dmx") or {}).get("dmx_score", 0))
+    vr = v["vol"]
+    out = [("RVOL <b>" + (f"{vr['rvol']:.1f}x" if vr["rvol"] is not None else "n/a") + "</b> <small>(today vs the "
+            f"prior {zones.PRIOR_DAYS} days by this time)</small> · last candle <b>"
+            + (f"{vr['bar']:.1f}x" if vr["bar"] is not None else "n/a") + "</b> <small>its 20-candle avg</small>")]
+    for side, arrow, cls in (("supply", "▲", "putt"), ("demand", "▼", "callt")):
+        z = v["zones"].get(side)
+        if not z:
+            out.append(f"<small class='muted'>{arrow} no {side} zone {'above' if side == 'supply' else 'below'} "
+                       f"in the last {zones.PRIOR_DAYS} days</small>")
+            continue
+        dist = f" ({z['dist_atr']:.1f} ATR)" if z["dist_atr"] is not None else ""
+        out.append(f"<b class='{cls}'>{arrow} {side.capitalize()} {_money(z['price'])}</b> "
+                   f"<small>{_e(zones.KIND_TEXT[z['kind']])}</small> · {z['pct']:+.2f}%{dist}"
+                   f"<br><small>{_odds_txt(z['odds'])}</small>")
+    meta = zones.load_stats().get("meta")
+    if meta:
+        out.append(f"<small class='muted'>odds measured on {meta['from']} to {meta['to']} 5-min history, "
+                   f"{len(meta['tickers'])} tickers. Reach odds held up out of sample; breach vs reject has been "
+                   f"close to a coin flip at every zone type.</small>")
     return "<br>".join(out)
 
 
@@ -372,7 +396,7 @@ def _status(st: dict, now: datetime) -> str:
 
 def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
-            "DMX State &amp; Score / ADX Status &amp; Vol", "Directional Skew (options flow)",
+            "DMX State &amp; Score / ADX Status &amp; Vol", "Volume &amp; Supply / Demand Zones",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -399,7 +423,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td>{skew_html(st, row)}</td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{zone_html(st, row, now)}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -505,6 +529,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .callt{color:#1f9d55}.putt{color:#d64545}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
+.zones{min-width:260px}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
 
@@ -551,10 +576,10 @@ for 2 straight minutes kills a lock (back to Wait). A candle closing back across
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
 releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a
-data feed Robinhood does not provide, so the Directional Skew column
-uses Robinhood options flow instead (votes: flow lean, put/call change, net delta, IV skew, where new strikes are
-bought); its scorecard checks each reading 15 min later. Price-based clues were a coin flip in a 2-week backtest and
-are not votes.
+data feed Robinhood does not provide. Supply / demand zones: prior-day high / low / close, opening range,
+prior-days high / low, today's high / low and high-volume price nodes; RVOL = today's volume vs the prior days by this
+time. Reach / breach / reject odds are counted from months of 5-minute history with the same zone code (breach = a
+close 0.15% beyond the zone, reject = a close 0.5 ATR back, within 30 min); they are past frequencies, not promises.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """

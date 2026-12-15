@@ -185,18 +185,22 @@ days and take several minutes; run them in the background. Add a test to the fak
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
   ratio, premium and delta to agree. Information only, never used for signals.
-  DIRECTIONAL SKEW column (user's request, `scripts/skew.py`; replaced the imbalance column):
-  votes from options flow only (flow lean, put/call change since open, net delta since open, ATM
-  put-call IV gap change, where new strike volume goes), plus context (gamma state, room to the
-  walls). A 2-week backtest found price clues (VWAP, DMX, up/down volume) a coin flip (46-50%) at
-  15-30 min, so they are NOT votes. `record` takes one reading per 5-min slot, `scoreboard` checks
-  readings at |score| >= 2 15 min later (shown as today's scorecard), `log_reading` appends to
-  `logs/skew_<date>.jsonl` so the real hit rate can be measured before anyone relies on it.
+  VOLUME & SUPPLY / DEMAND ZONES column (user's request, `scripts/zones.py`; replaced the
+  imbalance column, then a "directional skew" the user found useless - removed): RVOL (today's
+  volume vs the prior 4 days by the same time), last candle vs its 20-candle average, nearest
+  supply above / demand below from prior-day H/L/C, 9:30-10:00 opening range, 4-day H/L, today's
+  H/L and volume-profile nodes (merged within 0.1%), distance in % and 5-min ATRs, and odds from
+  `scripts/zone_stats.json`, built by `scripts/calibrate_zones.py` with the SAME code on Robinhood
+  5-min history (Sep 25 - Dec 15 2026, 12 tickers, ~108k events). Reach-within-30-min odds by ATR
+  distance held out of sample (86/64/33/12/2%); breach vs reject is ~45/50 at every zone type and
+  splitting by volume / DMX did NOT beat one flat rate out of sample, so only per-type base rates
+  are shown, labelled as near a coin flip. `step` keeps `st["bars"]` for this column. Recalibrate
+  with fresh history before changing any zone rule. Information only, never used for signals.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show
   "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
-  MOC / opening-cross imbalance feed (that column became Directional Skew); NYSE sells real-time
+  MOC / opening-cross imbalance feed (that column became Volume & Supply / Demand Zones); NYSE sells real-time
   imbalances only through vendors (e.g. Databento) and offers a free per-symbol HISTORY lookup only. Macro calendar (user's
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
