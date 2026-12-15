@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 import take_action_engine as eng
 import options_flow as oflow
-import zones
+import walls
 import skew
 
 REFRESH_S = 300
@@ -226,46 +226,33 @@ def _flow(tickers, states) -> str:
     return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
 
-def _odds_txt(o: dict) -> str:
-    parts = []
-    r = o.get("reach")
-    if r:
-        parts.append(f"reach in 30 min <b>{100 * r['hit'] / r['n']:.0f}%</b>"
-                     + (" <small>(DMX pointing away)</small>" if o["dmx"] == "away" else ""))
-    t = o.get("test")
-    if t:
-        parts.append(f"if tested: breach {100 * t['breach'] / t['n']:.0f}% / reject "
-                     f"{100 * t['reject'] / t['n']:.0f}% <small>(n={t['n']})</small>")
-    return " · ".join(parts) if parts else "<span class='muted'>odds not calibrated</span>"
-
-
-def zone_html(st: dict, row: dict | None, now: datetime) -> str:
-    """Volume & Supply / Demand Zones column (user's request; replaced the imbalance / skew column):
-    volume ratios, the nearest supply zone above and demand zone below, distance, and measured odds
-    of reaching / breaching / rejecting them (zones.py, zone_stats.json)."""
-    bars, row = st.get("bars"), row or {}
-    if not bars or not row:
+def walls_html(st: dict, row: dict | None, now: datetime) -> str:
+    """Supply / Demand Walls column (user's request; replaced Volume & Supply / Demand Zones):
+    numbers only for the nearest level above / below that price has rejected 2+ times in its
+    ~3-month hourly history (walls.py): price, distance, rejections since last broken, and today's
+    tests."""
+    row = row or {}
+    hist = st.get("hist_h")
+    if not row:
         return "<span class='muted'>waiting for session candles</span>"
-    v = zones.view(bars, now.date(), row["live_spot"], (row.get("dmx") or {}).get("dmx_score", 0))
-    vr = v["vol"]
-    out = [("RVOL <b>" + (f"{vr['rvol']:.1f}x" if vr["rvol"] is not None else "n/a") + "</b> <small>(today vs the "
-            f"prior {zones.PRIOR_DAYS} days by this time)</small> · last candle <b>"
-            + (f"{vr['bar']:.1f}x" if vr["bar"] is not None else "n/a") + "</b> <small>its 20-candle avg</small>")]
+    if not hist:
+        return "<span class='muted'>loading hourly history</span>"
+    w = walls.view(hist, st.get("bars") or [], now.date(), row["live_spot"])
+    out = []
     for side, arrow, cls in (("supply", "▲", "putt"), ("demand", "▼", "callt")):
-        z = v["zones"].get(side)
+        z = w[side]
+        name = side.capitalize()
         if not z:
-            out.append(f"<small class='muted'>{arrow} no {side} zone {'above' if side == 'supply' else 'below'} "
-                       f"in the last {zones.PRIOR_DAYS} days</small>")
+            out.append(f"<small class='muted'>{arrow} {name}: none rejected {walls.MIN_REJECTS}+ times</small>")
             continue
-        dist = f" ({z['dist_atr']:.1f} ATR)" if z["dist_atr"] is not None else ""
-        out.append(f"<b class='{cls}'>{arrow} {side.capitalize()} {_money(z['price'])}</b> "
-                   f"<small>{_e(zones.KIND_TEXT[z['kind']])}</small> · {z['pct']:+.2f}%{dist}"
-                   f"<br><small>{_odds_txt(z['odds'])}</small>")
-    meta = zones.load_stats().get("meta")
-    if meta:
-        out.append(f"<small class='muted'>odds measured on {meta['from']} to {meta['to']} 5-min history, "
-                   f"{len(meta['tickers'])} tickers. Reach odds held up out of sample; breach vs reject has been "
-                   f"close to a coin flip at every zone type.</small>")
+        td = z["today"]
+        now_txt = " · <b>TESTING NOW</b>" if z["testing"] else ""
+        today_txt = (f"today {td['tests']} test{'s' if td['tests'] != 1 else ''}: {td['rejects']} rej / {td['breaks']} broke"
+                     if td["tests"] else "today 0 tests")
+        last = f"{z['last']:%b %d}" if z["last"] else "-"
+        out.append(f"<b class='{cls}'>{arrow} {name} {_money(z['price'])}</b> {z['pct']:+.2f}% · "
+                   f"{z['dist_atr']:.1f} ATR{now_txt}<br><small>rejected <b>{z['rejects']}x</b> (last {last}) · "
+                   f"held {z['held']}/{z['tests']} · {today_txt}</small>")
     return "<br>".join(out)
 
 
@@ -411,7 +398,7 @@ def _status(st: dict, now: datetime) -> str:
 
 def _section1(tickers, states, pre, now, hold_text) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
-            "DMX State &amp; Score / ADX Status &amp; Vol", "Volume &amp; Supply / Demand Zones",
+            "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+)",
             "Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
@@ -439,7 +426,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='zones'>{zone_html(st, row, now)}</td><td class='skewc'>{skew_html(st)}</td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{walls_html(st, row, now)}</td><td class='skewc'>{skew_html(st)}</td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small></td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -594,10 +581,10 @@ for 2 straight minutes kills a lock (back to Wait). A candle closing back across
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
 releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a
-data feed Robinhood does not provide. Supply / demand zones: prior-day high / low / close, opening range,
-prior-days high / low, today's high / low and high-volume price nodes; RVOL = today's volume vs the prior days by this
-time. Reach / breach / reject odds are counted from months of 5-minute history with the same zone code (breach = a
-close 0.15% beyond the zone, reject = a close 0.5 ATR back, within 30 min); they are past frequencies, not promises.
+data feed Robinhood does not provide. Supply / demand walls: the nearest hourly swing high above / swing low below
+price that has been tested and rejected 2+ times in the last ~3 months since it was last broken (zone = ±0.25 hourly
+ATR; a close beyond it breaks it); today's tests are counted on 5-minute candles. In a 3-month backtest walls held on
+the next test about as often as any price level at the same distance, so no odds are shown.
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """

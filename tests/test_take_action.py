@@ -251,55 +251,39 @@ ok("skew: trimmed - no trend window, no gamma, no scorecard; waits for the openi
    "last 15" not in sh and "gamma" not in sh.lower() and "right" not in sh and "wall" not in sh
    and "waiting for the opening snapshot" in tar_.skew_html(tas.new_state()), sh)
 
-# ---------------------------------------------------------------- supply / demand zones (user's request)
-import zones as zn
-from datetime import date as _date
-def zb(d, hh, mm, o, h, l, c, v):
-    return {"t": datetime(2026, 12, d, hh, mm, tzinfo=EST), "open": o, "high": h, "low": l, "close": c, "volume": v}
-hist = []
-for d in (7, 8):                          # two prior days, 78 candles each
-    for k in range(78):
-        t0 = datetime(2026, 12, d, 9, 30, tzinfo=EST) + timedelta(minutes=5 * k)
-        base = 100.0 + (2.0 if d == 8 else 0.0) + (k % 10) * 0.1
-        hist.append({"t": t0, "open": base, "high": base + 0.3, "low": base - 0.3, "close": base + 0.05,
-                     "volume": 1000.0 + (5000.0 if 30 <= k <= 33 else 0.0)})
-today = [zb(9, 9, 30 + 5 * k, 102.5, 102.9 + 0.05 * k, 102.2, 102.6, 2000.0) for k in range(6)] + \
-        [zb(9, 10, 0, 102.6, 103.0, 102.4, 102.8, 6000.0)]
-zs_ = zn.levels(hist + today, _date(2026, 12, 9))
-kinds = {z["kind"] for z in zs_}
-ok("zones: prior-day high/low/close, opening range, multi-day low and volume nodes; levels within 0.1% merge "
-   "(opening-range high 103.15 merged into the stronger prior-day high 103.20)",
-   {"pdh", "pdl", "pdc", "orl", "wkl", "hvn"} <= kinds and "orh" not in kinds and all(
-   abs(a["price"] / b["price"] - 1) > zn.MERGE_PCT for a, b in zip(zs_, zs_[1:])), zs_)
-sup, dem = zn.nearest(zs_, 102.8)
-ok("zones: nearest supply above and demand below price", sup and sup["price"] > 102.8 and dem and dem["price"] < 102.8,
-   (sup, dem))
-vr_ = zn.volume_ratios(hist + today, _date(2026, 12, 9))
-ok("zones: RVOL = today's volume vs the prior days by the same time; last candle vs its 20-candle avg",
-   abs(vr_["rvol"] - (6 * 2000 + 6000) / 7000.0) < 1e-9 and vr_["bar"] > 2.0, vr_)
-ob = [zb(9, 11, 5 * k, 100, 100.5, 99.5, c, 1000) for k, c in enumerate((100.0, 100.1, 100.3, 100.2))]
-ok("zones: a close 0.15% beyond a supply zone is a breach; 0.5 ATR back is a reject; neither is a stall",
-   zn.outcome(ob, 0, "supply", 100.1, 1.0) == "breach" and zn.outcome(ob, 0, "supply", 100.6, 0.2) == "reject"
-   and zn.outcome(ob, 0, "supply", 100.25, 5.0) == "stall" and zn.reached(ob, 0, "supply", 100.5)
-   and not zn.reached(ob, 0, "supply", 101.0))
-ev_ = [{"type": "test", "group": "prior-day", "vol": "heavy", "dmx": "toward", "res": r, "day": "x"}
-       for r in ["breach"] * 24 + ["reject"] * 12] + \
-      [{"type": "test", "group": "volume-node", "vol": "normal", "dmx": "neutral", "res": "reject", "day": "x"}] * 5 + \
-      [{"type": "reach", "bucket": "<1", "dmx": "toward", "hit": h, "day": "x"} for h in [True] * 20 + [False] * 20]
-tab = zn.tabulate(ev_)
-od = zn.odds("supply", "pdh", 0.7, 2.0, 50, tab)
-od2 = zn.odds("demand", "hvn", 0.7, 1.0, 0, tab)
-ok("zones: reach odds by distance + DMX; breach odds by zone type (volume/DMX split failed out of sample)",
-   od["test_key"] == "prior-day|*|*" and od["test"]["breach"] == 24 and od["reach_key"] == "<1|toward"
-   and od2["test_key"] == "*|*|*" and od2["reach_key"] == "<1|*", (od["test_key"], od2["test_key"]))
-zn._STATS = tab
-zn._STATS["meta"] = {"from": "2026-09-21", "to": "2026-12-15", "tickers": ["A", "B"]}
-stz = tas.new_state(); stz["bars"] = hist + today
-zh = tar_.zone_html(stz, {"live_spot": 102.8, "dmx": {"dmx_score": 50}}, datetime(2026, 12, 9, 10, 6, tzinfo=EST))
-ok("zones: column shows RVOL, supply and demand with distance, ATR and measured odds",
-   "RVOL <b>2.6x</b>" in zh and "▲ Supply $" in zh and "▼ Demand $" in zh and " ATR)" in zh
-   and "if tested: breach " in zh and "coin flip" in zh and "2026-09-21 to 2026-12-15" in zh, zh)
-zn._STATS = None
+# ---------------------------------------------------------------- supply / demand walls (user's request)
+import walls as wl
+def hb(k, h, l, c):
+    return {"t": datetime(2026, 11, 2, 9, 30, tzinfo=EST) + timedelta(hours=k), "open": 105.0, "high": h, "low": l,
+            "close": c, "volume": 1e6}
+HW = [hb(k, 110.0, 104.0, 108.0) if k in (5, 15, 25) else hb(k, 106.0, 100.0, 102.0) if k in (10, 20)
+      else hb(k, 106.0, 104.0, 105.0) for k in range(40)]
+ww = wl.find(HW, 105.0)
+ok("walls: nearest supply above / demand below that price rejected 2+ times (hourly swing levels)",
+   ww["supply"]["price"] == 110.0 and ww["supply"]["rejects"] == 3 and ww["demand"]["price"] == 100.0
+   and ww["demand"]["rejects"] == 2 and abs(ww["tol"] - 0.25 * ww["atr"]) < 1e-12, ww)
+HB = HW + [hb(40, 111.5, 105.0, 111.2)] + [hb(41 + k, 110.2 if k == 2 else 106.0, 104.0, 108.0 if k == 2 else 105.0)
+                                         for k in range(5)]
+ok("walls: a close through the wall breaks it; rejections count again only after the break",
+   wl.find(HB, 105.0)["supply"] is None and wl.score(HB, "supply", 110.0, 0.5)["rejects"] == 1
+   and wl.score(HB, "supply", 110.0, 0.5)["broken"])
+HO = HW[:12]
+ok("walls: one rejection is not a wall", wl.find(HO, 105.0)["supply"] is None, wl.find(HO, 105.0))
+d9 = datetime(2026, 12, 9, 9, 30, tzinfo=EST)
+b5 = [{"t": d9 + timedelta(minutes=5 * k), "open": 108.0, "high": hi, "low": 107.5, "close": c, "volume": 1e4}
+      for k, (hi, c) in enumerate(((109.7, 108.5), (108.6, 108.2), (109.8, 109.0), (110.8, 110.7), (109.0, 108.8)))]
+vw = wl.view(HW, b5, d9.date(), 109.6)
+ok("walls: today's tests on 5-min candles (rejected vs broke) and 'testing now' within the zone",
+   vw["supply"]["today"] == {"tests": 2, "rejects": 1, "breaks": 1} and vw["supply"]["testing"]
+   and abs(vw["supply"]["pct"] - (110.0 / 109.6 - 1) * 100) < 1e-9, vw["supply"])
+ok("walls: a wall broken today with price now past it is skipped (next wall shown instead)",
+   wl.view(HW, b5, d9.date(), 110.7)["supply"] is None and wl.view(HW, b5, d9.date(), 109.9)["supply"]["price"] == 110.0)
+stw = tas.new_state(); stw["hist_h"] = HW; stw["bars"] = b5
+wh = tar_.walls_html(stw, {"live_spot": 105.0}, d9 + timedelta(minutes=30))
+ok("walls: column is numbers only - price, distance, rejections, held / tests, today's tests",
+   "▲ Supply $110.00</b> +4.76%" in wh and "rejected <b>3x</b> (last Nov 03)" in wh and "held 3/3" in wh
+   and "▼ Demand $100.00</b> -4.76%" in wh and "today 2 tests: 1 rej / 1 broke" in wh and "RVOL" not in wh
+   and "loading hourly history" in tar_.walls_html(tas.new_state(), {"live_spot": 1.0}, d9), wh)
 
 # ---------------------------------------------------------------- full paper session
 
@@ -533,7 +517,7 @@ ok("report: before 9:30 shows prior close and pre-market price, engine not yet r
    "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
 mid = [p for t, p in pages if at(10, 0) <= t <= at(10, 50)]
 ok("report: in session shows VWAP, triggers with climax exits, projected floor/ceiling, no invented imbalance/news",
-   mid and all("Climax exit $" in p and "VWAP" in p and "Supply / Demand Zones" in p and "Cross Imbalance" not in p
+   mid and all("Climax exit $" in p and "VWAP" in p and "Supply / Demand Walls" in p and "Cross Imbalance" not in p
                     and "Monitoring FOMC" not in p
                for p in mid), mid[:1])
 ok("report: a locked trigger and the active Buy Call appear in section 3 during the uptrend",
@@ -647,13 +631,14 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
-ok("report: Directional Skew column next to the zones column",
+ok("report: Directional Skew column next to the walls column",
    "Directional Skew (since open)" in nw and "class='skewc'" in nw and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
-ok("report: zones column filled in a session (RVOL, supply / demand)",
-   "RVOL <b>" in nw and ("Supply $" in nw or "Demand $" in nw), re.sub(r"<[^>]+>", " ", nw[nw.find("RVOL"):])[:300])
+ok("report: supply / demand walls column filled in a session from the hourly history",
+   "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
+   re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 114
+TOTAL = 113
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

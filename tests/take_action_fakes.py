@@ -57,6 +57,24 @@ class Market:
                          "volume": v, "interpolated": False, "symbol": s.sym})
         return rows
 
+    def hourly_raw(s, now):
+        """30 prior weekdays of hourly candles swinging between base -2% and base +2%: tops near
+        +2% and bottoms near -2% are rejected again and again (supply / demand walls)."""
+        import math
+        rows, d = [], now - timedelta(days=1)
+        while len(rows) < 30 * 7:
+            if d.weekday() < 5:
+                for h in range(7):
+                    t = d.replace(hour=9, minute=30, second=0, microsecond=0) + timedelta(hours=h)
+                    k = len(rows)
+                    c = s.base * (1 + 0.017 * math.sin(k / 2.0))
+                    rows.append({"begins_at": t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                                 "open_price": f"{c:.4f}", "close_price": f"{c:.4f}",
+                                 "high_price": f"{c + s.base * 0.003:.4f}", "low_price": f"{c - s.base * 0.003:.4f}",
+                                 "volume": 1e6, "interpolated": False, "symbol": s.sym})
+            d -= timedelta(days=1)
+        return sorted(rows, key=lambda r: r["begins_at"])
+
     def daily_raw(s, now):
         rows = []
         for d in range(25, -1, -1):        # includes today's partial bar, which must be ignored
@@ -128,7 +146,8 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
                                       {"report": {"date": (clk.t + timedelta(days=1)).strftime("%Y-%m-%d"), "timing": "pm"}},
                                       {"report": {"date": "2027-04-21", "timing": "am"}}],
             get_stock_historicals=lambda syms, interval, span, bounds: (
-                mkt.intraday_raw(clk.t) if interval == "5minute" else mkt.daily_raw(clk.t))),
+                mkt.intraday_raw(clk.t) if interval == "5minute" else mkt.hourly_raw(clk.t) if interval == "hour"
+                else mkt.daily_raw(clk.t))),
         options=types.SimpleNamespace(
             get_chains=lambda t: {"expiration_dates": ["2026-12-09", "2026-12-11"]},
             find_tradable_options=lambda t, expirationDate=None, optionType=None: [

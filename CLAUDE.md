@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `42/42 passed`, `114/114 passed` and
+Run all three test scripts after any change; they must print `42/42 passed`, `113/113 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -193,22 +193,22 @@ days and take several minutes; run them in the background. Add a test to the fak
   net delta, premium calls vs puts, ATM put-call IV gap change (4 votes). No trend window, no gamma
   (in the Algorithmic Action column), no scorecard / hit-rate text. Information only; never used
   for signals (option-chain history is not available to backtest it).
-  VOLUME & SUPPLY / DEMAND ZONES column (user's request, `scripts/zones.py`; replaced the
-  imbalance column): RVOL (today's
-  volume vs the prior 4 days by the same time), last candle vs its 20-candle average, nearest
-  supply above / demand below from prior-day H/L/C, 9:30-10:00 opening range, 4-day H/L, today's
-  H/L and volume-profile nodes (merged within 0.1%), distance in % and 5-min ATRs, and odds from
-  `scripts/zone_stats.json`, built by `scripts/calibrate_zones.py` with the SAME code on Robinhood
-  5-min history (Sep 25 - Dec 15 2026, 12 tickers, ~108k events). Reach-within-30-min odds by ATR
-  distance held out of sample (86/64/33/12/2%); breach vs reject is ~45/50 at every zone type and
-  splitting by volume / DMX did NOT beat one flat rate out of sample, so only per-type base rates
-  are shown, labelled as near a coin flip. `step` keeps `st["bars"]` for this column. Recalibrate
-  with fresh history before changing any zone rule. Information only, never used for signals.
+  SUPPLY / DEMAND WALLS column (user's request; replaced the Volume & Supply / Demand Zones column,
+  whose zones.py / calibrate_zones.py / zone_stats.json were removed): numbers only, `scripts/walls.py`
+  + `walls_html`. History = ~3 months of Robinhood hourly candles (`fetch_hourly`, `hour`/`3month`,
+  today excluded), loaded once a day by `refresh_info` into `st["hist_h"]`. Candidates = hourly
+  swing highs / lows (`PIVOT` 2 each side) merged within the zone (+/- `WALL_TOL_ATR` 0.25 hourly
+  ATR). A test = a run of candles touching the zone; a close beyond it = breach, else rejection. A
+  wall needs >= `MIN_REJECTS` 2 rejections since its last breach; a level broken today on 5-min
+  candles with price past it is skipped. Shows the nearest supply above / demand below: price,
+  % and hourly-ATR distance, rejections (last date), held / tests, today's tests (rej / broke),
+  TESTING NOW. Backtest (Sep 21 - Dec 15 2026, 12 tickers): walls held on the next test 69% vs 73%
+  for a random price at the same distance, so NO odds are shown. Information only, never a signal.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show
   "unavailable". Titles are HTML-escaped and only http(s) links are rendered. Robinhood has no
-  MOC / opening-cross imbalance feed (that column became Volume & Supply / Demand Zones); NYSE sells real-time
+  MOC / opening-cross imbalance feed (that column became Supply / Demand Walls); NYSE sells real-time
   imbalances only through vendors (e.g. Databento) and offers a free per-symbol HISTORY lookup only. Macro calendar (user's
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the

@@ -212,6 +212,12 @@ def fetch_intraday(tickers: list[str], now: datetime, forming: dict | None = Non
     return out
 
 
+def fetch_hourly(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
+    """~3 months of hourly candles per ticker, today excluded (supply / demand walls)."""
+    raw = ex.rh.stocks.get_stock_historicals(tickers, interval="hour", span="3month", bounds="regular")
+    return {sym: [b for b in ta.parse_bars(rows) if b["t"].date() < now.date()] for sym, rows in _group(raw).items()}
+
+
 def fetch_daily(tickers: list[str], now: datetime) -> dict[str, dict]:
     """prior_close and 5-day ATR from completed daily bars (today's bar excluded)."""
     raw = ex.rh.stocks.get_stock_historicals(tickers, interval="day", span="month", bounds="regular")
@@ -374,6 +380,15 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
             except Exception as e:
                 info_at["macro"] = {"error": str(e)[:80]}  # retried after NEWS_REFRESH_S
                 say("-", "MACRO", f"macro calendar unavailable: {str(e)[:80]}")
+    if info_at.get("walls_day") != now.date() and now.timestamp() - info_at.get("walls_at", 0.0) >= NEWS_REFRESH_S:
+        info_at["walls_at"] = now.timestamp()
+        try:   # supply / demand walls: hourly history once a day (retried after NEWS_REFRESH_S)
+            hist = fetch_hourly(tickers, now)
+            for sym in tickers:
+                states[sym]["hist_h"] = hist.get(sym) or []
+            info_at["walls_day"] = now.date()
+        except Exception as e:
+            say("-", "WALLS", f"hourly history unavailable: {str(e)[:80]}")
     for sym in tickers:
         st = states[sym]
         info = st.setdefault("info", {})
