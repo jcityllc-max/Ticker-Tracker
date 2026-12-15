@@ -147,7 +147,7 @@ def lock_status(st: dict, row: dict, now: datetime) -> str:
             continue
         sign = "&gt;" if side == "call" else "&lt;"
         state = "trigger crossed " + f"{t['status_at']:%H:%M}" if t.get("status") == "CROSSED" else _need(spot, t["price"], side)
-        out.append(f"<b class='{side}t'>{side.upper()} LOCKED {sign} {_money(t['price'])}</b> ({t['candle']:%H:%M} candle)"
+        out.append(f"<b class='{side}t'>{side.upper()} LOCKED {sign} {_money(t['price'])}</b> ({_lk(t)})"
                    f"<br>Parabolic Climax <b>{_money(t['climax'])}</b><br><small>trigger: {_e(state)} · climax: "
                    f"{_e(_need(spot, t['climax'], side))}</small>")
     for side in ("call", "put"):
@@ -186,7 +186,7 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
         climax = t["climax"] if t else row[f"{side}_tp"]
         return (f"{'🟢' if side == 'call' else '🔴'} <b>Buy {side.capitalize()} {'&gt;' if side == 'call' else '&lt;'} "
                 f"{_money(trig)}</b><br>↳ Parabolic Climax <b>{_money(climax)}</b> "
-                f"{'(stated at lock, ' + format(t['candle'], '%H:%M') + ' candle)' if t else '(projected)'}", side, True)
+                f"{'(stated at lock, ' + _lk(t) + ')' if t else '(projected)'}", side, True)
     if sig in ("REVERSAL_CALL", "REVERSAL_PUT"):
         frm, to = ("Put", "Call") if sig == "REVERSAL_CALL" else ("Call", "Put")
         return (f"🔄 <b>Reversal Detected ({frm} → {to})</b><br>↳ {to} direction not validated yet: its Parabolic "
@@ -200,7 +200,7 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
             state = (f"trigger crossed {t['status_at']:%H:%M}; Buy needs DMX/ADX still strong"
                      if t["status"] == "CROSSED" else f"trigger {_need(spot, t['price'], side)}")
             parts.append(f"🔒 <b>{side.capitalize()} trigger locked {'&gt;' if up else '&lt;'} {_money(t['price'])}</b> "
-                         f"({t['candle']:%H:%M} candle)<br>↳ Parabolic Climax <b>{_money(t['climax'])}</b> (tracking) · "
+                         f"({_lk(t)})<br>↳ Parabolic Climax <b>{_money(t['climax'])}</b> (tracking) · "
                          f"<small>{_e(state)}</small>")
         return "<br>".join(parts), live[-1]["side"], True
     tracked = st.get("tracked") or []
@@ -230,7 +230,7 @@ def _last_lock(t: dict | None) -> str:
     up = t["side"] == "call"
     when = f" {t['status_at']:%H:%M}" if t.get("status_at") else ""
     return (f"<br><small>Last lock today: {t['side'].capitalize()} {'&gt;' if up else '&lt;'} {_money(t['price'])} "
-            f"({t['candle']:%H:%M} candle) → Parabolic Climax {_money(t['climax'])} · "
+            f"({_lk(t)}) → Parabolic Climax {_money(t['climax'])} · "
             f"{_e(STATUS_TXT.get(t['status'], t['status']))}{when}"
             f"{' (' + _e(t['note']) + ')' if t.get('note') else ''}</small>")
 
@@ -323,9 +323,14 @@ def _section2(tickers, states, now, hold_text) -> str:
     return "\n".join(out)
 
 
+def _lk(t: dict) -> str:
+    """When / how a lock was made: '09:40 candle' (5-min close) or '09:41 1-min momentum'."""
+    return f"{t['candle']:%H:%M} {t.get('how') or 'candle'}"
+
+
 STATUS_TXT = {"ACTIVE": "Locked, waiting for the trigger", "CROSSED": "Trigger crossed",
               "CLIMAX": "Parabolic Climax reached", "INVALIDATED": "Invalidated (reversal)",
-              "CLEARED": "Cleared"}
+              "CLEARED": "Cleared", "KILLED": "Killed: DMX and ADX shrinking"}
 
 
 def _tracking(tickers, states) -> str:
@@ -339,14 +344,14 @@ def _tracking(tickers, states) -> str:
             best = round((t["best"] - t["spot"]) * (1 if up else -1), 2) + 0.0
             live = t["status"] in ("ACTIVE", "CROSSED")
             rows.append(
-                f"<tr class='{side}'><td><b>{_e(sym)}</b></td><td>{side.upper()}</td><td>{t['candle']:%H:%M}</td>"
+                f"<tr class='{side}'><td><b>{_e(sym)}</b></td><td>{side.upper()}</td><td>{_lk(t)}</td>"
                 f"<td>{_money(t['spot'])}</td><td>{'&gt;' if up else '&lt;'} {_money(t['price'])}</td>"
                 f"<td><b>{_money(t['climax'])}</b></td><td><b>{_e(STATUS_TXT.get(t['status'], t['status']))}{when}</b>"
                 f"{'<br><small>' + _e(t['note']) + '</small>' if t.get('note') else ''}</td>"
                 f"<td>{best:+.2f}</td><td>{_e(_need(spot, t['climax'], side)) if live else '—'}</td></tr>")
     if not rows:
         return "<p class='muted'>No trigger has locked today yet.</p>"
-    head = ("Ticker", "Side", "Locked on candle", "Spot at lock", "Locked trigger", "Parabolic Climax (stated at lock)",
+    head = ("Ticker", "Side", "Locked on", "Spot at lock", "Locked trigger", "Parabolic Climax (stated at lock)",
             "Status", "Best move since lock", "Climax distance now")
     return ("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>")
 
@@ -416,7 +421,10 @@ data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_
 <h2>Tracked setups today (trigger lock → Parabolic Climax)</h2>
 {_tracking(tickers, states)}
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
-DMX ±50, ADX expanding); its Parabolic Climax is stated then and tracked. A candle closing back across VWAP with DMX
+DMX ±50, ADX expanding), or on 1-minute momentum (paper / report: D+ over D- for calls, D- over D+ for puts, held 3
+straight minutes with the gap widening faster each minute, puts 1.5x as fast; ADX 25+ and rising; DMX ±35+ and
+growing; volume 1.25x+ and expanding). Its Parabolic Climax is stated then and tracked. DMX and ADX both shrinking
+for 2 straight minutes kills a lock (back to Wait). A candle closing back across VWAP with DMX
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
 releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a

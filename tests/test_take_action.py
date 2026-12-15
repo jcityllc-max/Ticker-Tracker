@@ -105,6 +105,65 @@ ok("lock: the 11:00 anchor flip keeps an active lock and its climax (user's rule
    st4["put_lock"] and st4["put_lock"]["price"] == 120.27 and st4["tracked"][0]["status"] == "ACTIVE"
    and st4["regime"] == "Same-Day Remaining Range")
 
+# ---------------------------------------------------------------- 1-minute momentum rule (user's)
+def R(m, gap, adx, dmx, vol=1.5, up=True):
+    return {"t": at(10, m), "gap": gap, "adx": adx, "dmx": dmx, "vol_ratio": vol, "vol_up": up}
+good_call = [R(0, 4.0, 26.0, 36), R(1, 5.5, 27.0, 40), R(2, 8.0, 28.0, 45)]   # gap +1.5 then +2.5
+hit = tas.momentum_side(good_call)
+ok("momentum: D+ over D- 3 min, accelerating, ADX/DMX rising, volume high + expanding -> call",
+   hit and hit[0] == "call" and "accelerating" in hit[1], hit)
+ok("momentum: widening but not accelerating -> no trigger",
+   tas.momentum_side([R(0, 4.0, 26, 36), R(1, 6.5, 27, 40), R(2, 8.0, 28, 45)]) is None)
+ok("momentum: weak ADX, shrinking DMX, or low / fading volume -> no trigger",
+   tas.momentum_side([R(0, 4, 20, 36), R(1, 5.5, 21, 40), R(2, 8, 22, 45)]) is None
+   and tas.momentum_side([R(0, 4, 26, 46), R(1, 5.5, 27, 45), R(2, 8, 28, 44)]) is None
+   and tas.momentum_side(good_call[:2] + [R(2, 8, 28, 45, vol=1.1)]) is None
+   and tas.momentum_side(good_call[:2] + [R(2, 8, 28, 45, up=False)]) is None)
+slow_put = [R(0, -4.0, 26, -36), R(1, -4.6, 27, -40), R(2, -5.9, 28, -45)]       # widening +0.6, +1.3
+fast_put = [R(0, -4.0, 26, -36), R(1, -4.6, 27, -40), R(2, -6.4, 28, -45)]       # +0.6, +1.8
+ok("momentum: puts mirror with D- over D+, and need the gap to widen 1.5x as fast as calls",
+   tas.momentum_side(slow_put) is None and (tas.momentum_side(fast_put) or ("",))[0] == "put"
+   and (tas.momentum_side([R(0, 4.0, 26, 36), R(1, 4.6, 27, 40), R(2, 5.9, 28, 45)]) or ("",))[0] == "call")
+ok("kill: DMX and ADX both shrinking 2 straight minutes kills; one minute or one of them does not",
+   tas.kill_note("call", [R(0, 5, 30, 60), R(1, 5, 29, 55), R(2, 5, 28, 50)])
+   and tas.kill_note("put", [R(0, -5, 30, -60), R(1, -5, 29, -55), R(2, -5, 28, -50)])
+   and not tas.kill_note("call", [R(0, 5, 30, 60), R(1, 5, 31, 55), R(2, 5, 28, 50)])
+   and not tas.kill_note("call", [R(0, 5, 30, 50), R(1, 5, 29, 55), R(2, 5, 28, 50)])
+   and not tas.kill_note("put", [R(0, -5, 30, 60), R(1, -5, 29, 55), R(2, -5, 28, 50)]))
+said_k = []
+sk = lambda sym, tag, msg, **kw: said_k.append(f"{tag} {msg}")
+stk = tas.new_state()
+old5 = {"side": "put", "price": 120.27, "climax": 116.76, "candle": at(9, 40), "status": "ACTIVE", "status_at": at(9, 40),
+        "note": "", "spot": 121.0, "best": 121.0}
+stk["put_lock"] = old5; stk["tracked"].append(old5)
+seq = iter([R(0, -6, 30, -60), R(1, -6, 29, -55), R(2, -6, 28, -50)])
+orig_mr = tas.minute_reading
+tas.minute_reading = lambda bars, forming, spot, now: dict(next(seq), t=now.replace(second=0, microsecond=0))
+row_k = {"live_call_trigger": 122.0, "live_put_trigger": 119.0, "call_tp": 125.0, "put_tp": 115.0}
+for m, sec in ((41, 5), (41, 40), (42, 5), (43, 5)):
+    tas.momentum_step(stk, at(9, m, sec), 121.0, [], None, row_k, sk, "NVDA")
+ok("kill: a 9:40 5-min lock is killed once DMX and ADX shrink 2 straight minutes (one reading per minute)",
+   old5["status"] == "KILLED" and stk["put_lock"] is None and old5["status_at"] == at(9, 43, 5)
+   and any(l.startswith("KILLED PUT lock 120.27") and "back to Wait" in l for l in said_k), said_k)
+stm = tas.new_state()
+seq = iter(good_call)
+for m in (50, 51, 52):
+    tas.momentum_step(stm, at(10, m, 3), 121.0, [], None, row_k, sk, "NVDA")
+tas.minute_reading = orig_mr
+lk_m = stm["call_lock"]
+ok("momentum: a qualifying 3rd minute locks the call trigger with its Parabolic Climax stated",
+   lk_m and lk_m["price"] == 122.0 and lk_m["climax"] == 125.0 and lk_m["how"] == "1-min momentum"
+   and lk_m["candle"] == at(10, 52) and any("on 1-min momentum 10:52" in l and "Parabolic Climax $125.00" in l
+   for l in said_k), said_k[-1:])
+fb = [{"t": at(9, 30) + timedelta(minutes=5 * i), "high": 101.0 + (i % 3) * 0.2, "low": 99.5 - (i % 2) * 0.2,
+       "close": 100.0 + (i % 4) * 0.1, "volume": 1000.0} for i in range(40)]
+form = {"t": fb[-1]["t"] + timedelta(minutes=5), "high": 100.5, "low": 99.9, "close": 100.2, "volume": 900.0}
+rdg = tas.minute_reading(fb, form, 100.6, form["t"] + timedelta(minutes=2))
+ok("momentum: minute reading uses the forming candle (volume pace projected to 5 min)",
+   rdg and abs(rdg["vol_ratio"] - 2.25) < 1e-9 and rdg["vol_up"] and rdg["t"] == form["t"] + timedelta(minutes=2), rdg)
+ok("momentum: report + paper only; live keeps the 5-min candle lock", tas.PaperBroker.momentum is True
+   and tas.ReportBroker.momentum is True and tas.LiveBroker.momentum is False and tas.StockLiveBroker.momentum is False)
+
 # ---------------------------------------------------------------- full paper session
 
 summ, lines, calls = run_session(up, at(9, 25))
@@ -449,6 +508,6 @@ pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"s
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 77
+TOTAL = 87
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

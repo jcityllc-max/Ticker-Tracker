@@ -49,6 +49,20 @@ import ta_signals as ta
 import take_action_engine as eng
 import take_action_report as report
 
+# 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
+# Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
+# the one still forming (Robinhood has no 1-min candles). A call locks when, on 3 straight minute
+# readings, D+ stays above D- with the gap widening faster each minute (latest widening >=
+# MOM_GAP_SPEED), ADX >= MOM_ADX_MIN and rising, DMX >= +MOM_DMX_MIN and growing, and volume high
+# (forming candle's pace >= MOM_VOL_RATIO x the 20-candle average) and expanding. Puts mirror it with
+# D- over D+ and the gap widening 1.5x as fast. KILL: DMX shrinking (against the lock) AND ADX
+# shrinking for KILL_MINUTES straight minutes ends any lock (5-min or momentum) -> Wait.
+MOM_ADX_MIN = 25.0
+MOM_DMX_MIN = 35
+MOM_VOL_RATIO = 1.25
+MOM_GAP_SPEED = {"call": 1.0, "put": 1.5}   # D+/D- gap widening, DI points per minute (puts 1.5x)
+MOM_MINUTES = 3
+KILL_MINUTES = 2
 REVERSAL_DMX = 35           # a lock is invalidated by a candle closing past VWAP with DMX at -35 / +35
 ACTION_HOLD_S = 300         # a fired entry action stays latched this long
 ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
@@ -180,9 +194,18 @@ def fetch_spots(tickers: list[str], extended: bool = False) -> dict[str, float]:
     return out
 
 
-def fetch_intraday(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
+def fetch_intraday(tickers: list[str], now: datetime, forming: dict | None = None) -> dict[str, list[dict]]:
+    """Completed 5-min candles per ticker. With `forming`, also fills it with each ticker's candle
+    still forming (or None) for the 1-minute momentum readings."""
     raw = ex.rh.stocks.get_stock_historicals(tickers, interval="5minute", span="week", bounds="regular")
-    return {sym: ta.completed_bars(ta.parse_bars(rows), now) for sym, rows in _group(raw).items()}
+    out = {}
+    for sym, rows in _group(raw).items():
+        bars = ta.parse_bars(rows)
+        out[sym] = ta.completed_bars(bars, now)
+        if forming is not None:
+            live = [b for b in bars if b["t"] <= now < b["t"] + timedelta(minutes=5)]
+            forming[sym] = live[-1] if live else None
+    return out
 
 
 def fetch_daily(tickers: list[str], now: datetime) -> dict[str, dict]:
@@ -401,6 +424,106 @@ def track_locks(st: dict, now: datetime, spot: float, sig: str, say, sym: str) -
                 f"engine says {sig}; tracking Parabolic Climax ${t['climax']:.2f}")
 
 
+def minute_reading(bars: list[dict], forming: dict | None, spot: float, now: datetime) -> dict | None:
+    """One 1-minute reading of the engine's ADX, D+ / D-, DMX and volume pace, on the completed 5-min
+    candles plus the one still forming (updated with the live spot)."""
+    if len(bars) < MIN_BARS:
+        return None
+    rows = [{k: b[k] for k in ("high", "low", "close", "volume")} for b in bars]
+    if forming:
+        rows.append({"high": max(forming["high"], spot), "low": min(forming["low"], spot), "close": spot,
+                     "volume": forming["volume"]})
+        elapsed = min(max((now - forming["t"]).total_seconds(), 60.0), 300.0)
+        pace, prev = forming["volume"] * 300.0 / elapsed, bars[-1]["volume"]
+    else:
+        pace, prev = bars[-1]["volume"], bars[-2]["volume"]
+    d = eng.compute_dmx_adx_volume(eng.pd.DataFrame(rows))
+    hist = [b["volume"] for b in bars[-20:]]
+    avg = sum(hist) / len(hist) if hist else 0.0
+    return {"t": now.replace(second=0, microsecond=0), "adx": d["adx_raw"], "dmx": d["dmx_score"],
+            "gap": d["plus_di"] - d["minus_di"], "vol_ratio": pace / avg if avg > 0 else 0.0,
+            "vol_up": pace > prev}
+
+
+def momentum_side(readings: list[dict]) -> tuple[str, str] | None:
+    """The user's 1-minute trigger: ('call' | 'put', detail) when the last MOM_MINUTES readings
+    qualify, else None."""
+    if len(readings) < MOM_MINUTES:
+        return None
+    r = readings[-MOM_MINUTES:]
+    last, prev = r[-1], r[-2]
+    for side, sgn in (("call", 1), ("put", -1)):
+        g = [sgn * x["gap"] for x in r]
+        steps = [b - a for a, b in zip(g, g[1:])]
+        if min(g) <= 0 or steps[0] <= 0 or any(b <= a for a, b in zip(steps, steps[1:])):
+            continue                         # held 3 minutes, widening faster each minute
+        if steps[-1] < MOM_GAP_SPEED[side]:
+            continue
+        if not (last["adx"] >= MOM_ADX_MIN and last["adx"] > prev["adx"]):
+            continue
+        if not (sgn * last["dmx"] >= MOM_DMX_MIN and sgn * last["dmx"] > sgn * prev["dmx"]):
+            continue
+        if not (last["vol_ratio"] >= MOM_VOL_RATIO and last["vol_up"]):
+            continue
+        di = "D+ over D-" if side == "call" else "D- over D+"
+        gaps = "→".join(f"{x:.1f}" for x in g)
+        return side, (f"{di} {MOM_MINUTES} min, gap {gaps} (accelerating), ADX {last['adx']:.1f} rising, "
+                      f"DMX {last['dmx']:+d} growing, volume {last['vol_ratio']:.1f}x and expanding")
+    return None
+
+
+def kill_note(side: str, readings: list[dict]) -> str | None:
+    """KILL (user's rule): DMX shrinking against the lock AND ADX shrinking for KILL_MINUTES straight
+    minutes."""
+    if len(readings) < KILL_MINUTES + 1:
+        return None
+    r, sgn = readings[-(KILL_MINUTES + 1):], (1 if side == "call" else -1)
+    if all(sgn * b["dmx"] < sgn * a["dmx"] and b["adx"] < a["adx"] for a, b in zip(r, r[1:])):
+        dmx = " → ".join(f"{x['dmx']:+d}" for x in r)
+        adx = " → ".join(f"{x['adx']:.1f}" for x in r)
+        return f"DMX {dmx} and ADX {adx} shrinking {KILL_MINUTES} min"
+    return None
+
+
+def momentum_step(st: dict, now: datetime, spot: float, bars: list[dict], forming: dict | None,
+                  row: dict, say, sym: str) -> None:
+    """Once a minute: take a reading, kill locks whose DMX and ADX are shrinking, lock on momentum."""
+    minute = now.replace(second=0, microsecond=0)
+    rd = st.setdefault("mom", [])
+    if rd and rd[-1]["t"] == minute:
+        return
+    if rd and rd[-1]["t"].date() != now.date():
+        rd.clear()
+    r = minute_reading(bars, forming, spot, now)
+    if r is None:
+        return
+    rd.append(r)
+    del rd[:-6]
+    for t in st["tracked"]:
+        if t["status"] not in ("ACTIVE", "CROSSED"):
+            continue
+        note = kill_note(t["side"], rd)
+        if note:
+            t.update(status="KILLED", status_at=now, note=note)
+            if st[f"{t['side']}_lock"] is t:
+                st[f"{t['side']}_lock"] = None
+            say(sym, "KILLED", f"{t['side'].upper()} lock {t['price']:.2f} / climax {t['climax']:.2f}: {note}; back to Wait")
+    hit = momentum_side(rd)
+    if not hit:
+        return
+    side, detail = hit
+    if st[f"{side}_lock"]:
+        return
+    price, climax = row[f"live_{side}_trigger"], row[f"{side}_tp"]
+    t = {"side": side, "price": price, "climax": climax, "at": now, "candle": minute, "how": "1-min momentum",
+         "spot": spot, "status": "ACTIVE", "status_at": now, "note": "", "best": spot}
+    st[f"{side}_lock"] = t
+    st["tracked"].append(t)
+    sign = ">" if side == "call" else "<"
+    say(sym, "LOCKED", f"{side.upper()} trigger locked at {sign} ${price:.2f} on 1-min momentum {minute:%H:%M} "
+        f"({detail}) | Parabolic Climax ${climax:.2f} (tracking)", lock=price, climax=climax)
+
+
 def clear_locks(st: dict, side: str | None = None, why: str | None = None) -> None:
     """Release locks. With `why` their tracking ends too (status CLEARED); without it (entry made or
     skipped) the setup stays tracked to its climax or invalidation."""
@@ -480,7 +603,7 @@ def _on_skipped(st: dict, sig: str, side: str, at: datetime) -> None:
 
 
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
-         chain: list[dict], broker, say) -> None:
+         chain: list[dict], broker, say, forming: dict | None = None, momentum: bool | None = None) -> None:
     anchor = eng.resolve_dynamic_anchor(now)
     if st["regime"] != anchor["regime"]:
         if st["regime"] is not None:
@@ -516,6 +639,8 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     st["row"] = row
     update_locks(st, now, spot, today[-1], vwap, row["dmx"], row, say, sym)
     track_locks(st, now, spot, row["signal_code"], say, sym)
+    if getattr(broker, "momentum", False) if momentum is None else momentum:
+        momentum_step(st, now, spot, bars, forming, row, say, sym)
 
     sig = row["signal_code"]
     if sig != st["last_sig"]:
@@ -644,6 +769,7 @@ def write_report_page(path: str, tickers: list[str], states: dict, now: datetime
 class PaperBroker:
     """Simulated fills; never calls Robinhood order functions."""
     live = False
+    momentum = True   # 1-minute momentum trigger + kill rule (user's request: report + paper first)
 
     def __init__(self, qty: int, nearest: bool, say):
         self.qty, self.nearest, self.say = qty, nearest, say
@@ -754,6 +880,7 @@ class ReportBroker(PaperBroker):
 class LiveBroker:
     """Real Robinhood orders. Every entry needs Approve on the phone; exits are automatic."""
     live = True
+    momentum = False  # live keeps the 5-min candle lock rules until the user approves the 1-min rule
     mult = 100   # option contract multiplier (1 for shares)
 
     def __init__(self, approver, qty: int, nearest: bool, say, max_trades: int = 3,
@@ -1104,6 +1231,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
 
     states = {t: new_state() for t in tickers}
     daily, daily_date, bars, bars_at = {}, None, {}, 0.0
+    forming: dict = {}
     chains: dict[str, list] = {}
     chain_at: dict[str, float] = {}
     short_data: set[str] = set()
@@ -1129,7 +1257,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                 if daily_date != now.date():
                     daily, daily_date = fetch_daily(tickers, now), now.date()
                 if now.timestamp() - bars_at >= BAR_REFRESH_S:
-                    bars, bars_at = fetch_intraday(tickers, now), now.timestamp()
+                    bars, bars_at = fetch_intraday(tickers, now, forming), now.timestamp()
                 spots = fetch_spots(tickers)
             except Exception as e:
                 say("-", "DATA", f"market data request failed: {e}")
@@ -1155,7 +1283,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                         chains.setdefault(sym, [])
                         say(sym, "DATA", f"option chain unavailable: {e}")
                 try:
-                    step(sym, states[sym], now, spot, bars[sym], daily[sym], chains.get(sym, []), broker, say)
+                    step(sym, states[sym], now, spot, bars[sym], daily[sym], chains.get(sym, []), broker, say,
+                         forming=forming.get(sym))
                 except Exception as e:
                     say(sym, "ERROR", f"evaluation failed: {e}")
 
@@ -1199,7 +1328,7 @@ def catch_up(sym: str, st: dict, bars: list[dict], daily: dict, now: datetime, b
         upto = [x for x in bars if x["t"] + timedelta(minutes=5) <= end_t]
         if len(upto) < MIN_BARS:
             continue
-        step(sym, st, end_t, b["close"], upto, daily, [], broker, quiet)
+        step(sym, st, end_t, b["close"], upto, daily, [], broker, quiet, momentum=False)  # no minute history
         for px in (b["high"], b["low"]):
             track_locks(st, end_t, px, st["last_sig"] or "WAIT", quiet, sym)
         n += 1
@@ -1237,6 +1366,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
             day = now.date()
             states = {t: new_state() for t in tickers}
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
+            forming: dict = {}
             pre: dict[str, dict] = {}
             caught: set[str] = set()
             info_at: dict = {}
@@ -1250,7 +1380,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                         daily = fetch_daily(tickers, now)
                     spots = fetch_spots(tickers, extended=not ex.market_open(now))
                     if now.time() >= ex.MARKET_OPEN and (not bars if after else now.timestamp() - bars_at >= BAR_REFRESH_S):
-                        bars, bars_at = fetch_intraday(tickers, now), now.timestamp()
+                        bars, bars_at = fetch_intraday(tickers, now, forming), now.timestamp()
                 except Exception as e:
                     say("-", "DATA", f"market data request failed: {e}")
                     time.sleep(poll_s)
@@ -1284,7 +1414,8 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                             chains.setdefault(sym, [])
                             say(sym, "DATA", f"option chain unavailable: {e}")
                     try:
-                        step(sym, states[sym], now, spot, bars[sym], d, chains.get(sym, []), broker, say)
+                        step(sym, states[sym], now, spot, bars[sym], d, chains.get(sym, []), broker, say,
+                             forming=forming.get(sym))
                     except Exception as e:
                         say(sym, "ERROR", f"evaluation failed: {e}")
                 interval = active_every_s if ex.market_open(now) else every_s

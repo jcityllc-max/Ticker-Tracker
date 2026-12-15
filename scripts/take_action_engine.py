@@ -136,6 +136,8 @@ def compute_dmx_adx_volume(df: pd.DataFrame, period: int = 14) -> Dict:
         "vol_now_m": round(vol_now / 1e6, 2),
         "vol_level": vol_level,
         "vol_trend": vol_trend,
+        # MOMENTUM: raw values added for the session's 1-minute momentum rule (user's request)
+        "adx_raw": adx_now, "adx_prev_raw": adx_prev, "plus_di": p_di, "minus_di": m_di,
     }
 
 
