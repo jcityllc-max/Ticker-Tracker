@@ -52,6 +52,7 @@ import ta_signals as ta
 import take_action_engine as eng
 import take_action_report as report
 import options_flow as flow
+import regime_engine as rg
 
 # 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
 # Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
@@ -700,6 +701,40 @@ def _on_skipped(st: dict, sig: str, side: str, at: datetime) -> None:
         clear_locks(st, side)
 
 
+def regime_reading(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict, row: dict) -> dict | None:
+    """The user's 3-Regime engine on this poll (regime_engine.py): triggers = last completed 5-min
+    candle high / low (user's choice), DMX / ADX from the same completed candles as the main engine,
+    zero gamma from the chain, 1-day IV from the ATM options (TSLA's regime 1). Never raises."""
+    try:
+        trig = rg.candle_triggers(bars)
+        if not trig:
+            return None
+        d = row["dmx"]
+        iv = 0.0
+        fs = flow.summary(st, now)
+        if fs and None not in fs["iv"]:
+            iv = (fs["iv"][0] + fs["iv"][1]) / 2
+        r = rg.evaluate(rg.TickerInput(sym, spot, trig[0], trig[1], int(d["dmx_score"]), float(d["adx_raw"]),
+                                       bool(d["adx_expanding"]), 0.0, float(row["gamma"]["zero_gamma_level"]),
+                                       float(daily["atr_5"]), iv), now)
+        if now.time() < dtime(9, 35) and r["state"] == "Wait" and not r["why"].startswith("needs"):
+            r["why"] = "pre-9:35 AM: no confidence reading available"
+        r["candle"] = bars[-1]["t"]
+        return r
+    except Exception as e:
+        return {"state": "Wait", "why": f"unavailable ({str(e)[:60]})", "error": True}
+
+
+def regime_signal(r: dict | None, row: dict) -> tuple[str, dict]:
+    """3-Regime state -> (signal code, row for the entry with the 3-Regime climax as take-profit)."""
+    if not r or r.get("error") or not r["state"].startswith("ACTIVE"):
+        return "WAIT", row
+    call = r["state"] == "ACTIVE CALL EXECUTION"
+    md = (f"🟢 **3-Regime ACTIVE CALL** *(> ${r['call_trigger']:.2f})*<br>↳ *Take Profit @ **${r['call_tp']:.2f}***"
+          if call else f"🔴 **3-Regime ACTIVE PUT** *(< ${r['put_trigger']:.2f})*<br>↳ *Take Profit @ **${r['put_tp']:.2f}***")
+    return ("BUY_CALL" if call else "BUY_PUT"), dict(row, call_tp=r["call_tp"], put_tp=r["put_tp"], action_md=md)
+
+
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
          chain: list[dict], broker, say, forming: dict | None = None, momentum: bool | None = None) -> None:
     anchor = eng.resolve_dynamic_anchor(now)
@@ -741,8 +776,17 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     if getattr(broker, "momentum", False) if momentum is None else momentum:
         momentum_step(st, now, spot, bars, forming, row, say, sym)
 
+    st["regime3"] = regime_reading(sym, st, now, spot, bars, daily, row)
     sig = row["signal_code"]
-    if sig != st["last_sig"]:
+    if getattr(broker, "engine", "take_action") == "regime":
+        # user's 3-Regime engine drives entries (paper / report only); the main engine is commentary
+        sig, row = regime_signal(st["regime3"], row)
+        if sig != st["last_sig"]:
+            st["last_sig"] = sig
+            r3 = st["regime3"] or {}
+            say(sym, "ACTION", plain(row["action_md"]) if sig != "WAIT" else
+                f"3-Regime {r3.get('state', 'Wait')}" + (f": {r3['why']}" if r3.get("why") else ""), signal=sig)
+    elif sig != st["last_sig"]:
         st["last_sig"] = sig
         say(sym, "ACTION", plain(row["action_md"]), signal=sig, dmx=row["dmx"], gamma=row["gamma"])
 
@@ -1283,7 +1327,12 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     out=print, live: bool = False, approver=None, max_trades: int = 3,
                     max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
                     stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False,
-                    stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT, report_path: str | None = "") -> dict:
+                    stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT, report_path: str | None = "",
+                    engine: str = "take_action") -> dict:
+    if engine not in ("take_action", "regime"):
+        raise ValueError(f"unknown engine {engine}")
+    if live and engine != "take_action":
+        raise ValueError("the 3-Regime engine is paper / report only until the user approves it for live")
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = ("live" if live else "paper") + ("_stock" if stock else "")
     if report_path == "":
@@ -1309,6 +1358,12 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
             f"${max_daily_loss:,.0f} | approval timeout {int(approval_timeout)}s | log {log_path}")
     else:
         broker = (StockPaperBroker if stock else PaperBroker)(qty, nearest, say)
+        broker.engine = engine
+        if engine == "regime":
+            say("-", "ENGINE", "3-Regime engine drives entries: ACTIVE CALL when price breaks above the last "
+                f"completed 5-min candle high with DMX >= +{rg.DMX_MIN}, ADX >= {rg.ADX_MIN:.0f} and expanding "
+                "(puts mirror); take-profit = 85% of the regime's projected range. Backtest Sep-Dec 2026: right "
+                "direction 15 min later ~52%")
         say("-", "START", f"TAKE ACTION PAPER session, no orders will be placed | {', '.join(tickers)} | qty {qty} | "
             f"{'nearest' if nearest else '0DTE'} expiry | log {log_path}")
     if stock:
@@ -1564,6 +1619,8 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
 def run_take_action_paper(tickers: list[str] | None = None, qty: int = 1, nearest: bool = True,
                           poll_s: float = 5.0, table_every_s: float = 300.0,
                           log_dir: str = "logs", out=print, stop_loss_pct: float = STOP_LOSS_PCT,
-                          stock: bool = False, stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT) -> dict:
+                          stock: bool = False, stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT,
+                          engine: str = "take_action") -> dict:
     return run_take_action(tickers, qty, nearest, poll_s, table_every_s, log_dir, out, live=False,
-                           stop_loss_pct=stop_loss_pct, stock=stock, stock_stop_loss_pct=stock_stop_loss_pct)
+                           stop_loss_pct=stop_loss_pct, stock=stock, stock_stop_loss_pct=stock_stop_loss_pct,
+                           engine=engine)

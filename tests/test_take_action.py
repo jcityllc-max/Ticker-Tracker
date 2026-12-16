@@ -278,6 +278,28 @@ ok("walls: column is numbers only - price, distance, rejections, held / tests, t
    and "▼ Demand $100.00</b> -4.76%" in wh and "today 2 tests: 1 rej / 1 broke" in wh and "RVOL" not in wh
    and "loading hourly history" in tar_.walls_html(tas.new_state(), {"live_spot": 1.0}, d9), wh)
 
+# ---------------------------------------------------------------- 3-Regime engine in paper (user's request)
+_row = {"call_tp": 1.0, "put_tp": 2.0, "action_md": "x"}
+_sg, _rw = tas.regime_signal({"state": "ACTIVE CALL EXECUTION", "call_trigger": 10.0, "put_trigger": 9.0,
+                              "call_tp": 12.5, "put_tp": 7.5}, _row)
+ok("3-Regime: ACTIVE CALL -> BUY_CALL with the 3-Regime take-profit; Watch / Wait -> no entry",
+   _sg == "BUY_CALL" and _rw["call_tp"] == 12.5 and "3-Regime ACTIVE CALL" in _rw["action_md"] and _row["call_tp"] == 1.0
+   and tas.regime_signal({"state": "Call Watch"}, _row)[0] == "WAIT" and tas.regime_signal(None, _row)[0] == "WAIT")
+summ_r, lines_r, calls_r = run_session(up, at(9, 25), engine="regime")
+ent_r = ev(lines_r, "ENTRY (SIM)")
+ok("3-Regime paper day: entries come only from 3-Regime ACTIVE signals, inside the buy windows, NO orders",
+   calls_r == [] and any("3-Regime engine drives entries" in l for l in lines_r) and ent_r
+   and all("3-Regime ACTIVE" in l and ("09:33" <= l[:5] <= "12:00" or "15:31" <= l[:5] <= "15:56") for l in ent_r), ent_r[:3])
+try:
+    tas.run_take_action(["TSLA"], live=True, engine="regime"); live_r = False
+except ValueError:
+    live_r = True
+try:
+    ex.main(["--live", "--take-action", "--engine", "regime"]); cli_r = False
+except SystemExit as e:
+    cli_r = e.code == 2
+ok("3-Regime: refused for live (session and command line) until the user approves it", live_r and cli_r)
+
 # ---------------------------------------------------------------- full paper session
 
 summ, lines, calls = run_session(up, at(9, 25))
@@ -665,9 +687,11 @@ ok("report: walls and Directional Skew share one column (skew under the walls); 
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
+ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-profit or what is missing)",
+   "class='r3'" in nw and "3-Regime:" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("class='r3'"):])[:200])
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 118
+TOTAL = 122
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

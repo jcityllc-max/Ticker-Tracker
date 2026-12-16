@@ -304,6 +304,23 @@ def _live_locks(st: dict) -> list[dict]:
     return [t for t in st.get("tracked", []) if t["status"] in ("ACTIVE", "CROSSED")]
 
 
+def regime_html(st: dict) -> str:
+    """One compact 3-Regime line under the Algorithmic Action (user's 3-Regime engine, regime_engine.py)."""
+    r = st.get("regime3")
+    if not r:
+        return ""
+    state = r["state"]
+    if state.startswith("ACTIVE") or state.endswith("Watch"):
+        call = "CALL" in state or state.startswith("Call")
+        icon = ("🟢" if call else "🔴") if state.startswith("ACTIVE") else "🟡"
+        trig = f"{'&gt;' if call else '&lt;'} {_money(r['call_trigger'] if call else r['put_trigger'])}"
+        body = (f"{icon} <b>{_e(state.title().replace('Active', 'ACTIVE'))}</b> {trig} · TP "
+                f"<b>{_money(r['call_tp'] if call else r['put_tp'])}</b>")
+    else:
+        body = "⏳ Wait" + (f" <small>({_e(r['why'])})</small>" if r.get("why") else "")
+    return f"<div class='r3'><small>3-Regime:</small> {body}</div>"
+
+
 def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
     """Algorithmic Action cell (user's rules): a locked trigger is shown with its Parabolic Climax
     instead of Wait; an explicit reversal is stated WITHOUT a climax until the new direction locks
@@ -419,7 +436,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='zones'>{walls_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
-            f"({g['distance_pct']:+.2f}%)</small></td>"
+            f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
             f"<td>Call {_trig(row, st, 'call')}<br>Put {_trig(row, st, 'put')}</td>"
             f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td>"
@@ -524,6 +541,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 .zones{min-width:260px}
+.r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}

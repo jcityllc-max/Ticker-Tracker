@@ -1137,6 +1137,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="--take-action options: exit when the option bid is this %% below entry (default 30)")
     parser.add_argument("--stock-stop-loss-pct", type=float, default=5.0,
                         help="--take-action --stock: exit when the share price is this %% below entry (default 5)")
+    parser.add_argument("--engine", choices=("take_action", "regime"), default="take_action",
+                        help="--paper --take-action: which engine drives entries (regime = the user's 3-Regime "
+                             "engine, paper only)")
     parser.add_argument("--auto-start", action="store_true",
                         help="--live --take-action: start without typing LIVE (for Windows Task Scheduler). Needs "
                              "LIVE_AUTO_START=yes in .env; every buy still needs Approve on the phone")
@@ -1171,6 +1174,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.take_action and not (args.paper or args.live):
         parser.error("--take-action needs --paper or --live")
+    if args.engine != "take_action" and not (args.paper and args.take_action):
+        parser.error("--engine regime is paper only (--paper --take-action) until you approve it for live")
     if args.auto_start and not (args.live and args.take_action):
         parser.error("--auto-start is only for --live --take-action")
     if args.take_action:
@@ -1178,7 +1183,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.paper:
             take_action_session.run_take_action_paper(args.tickers, qty=args.qty, poll_s=args.poll,
                                                       stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
-                                                      stock_stop_loss_pct=args.stock_stop_loss_pct / 100)
+                                                      stock_stop_loss_pct=args.stock_stop_loss_pct / 100,
+                                                      engine=args.engine)
             return 0
         import phone_approval
         try:

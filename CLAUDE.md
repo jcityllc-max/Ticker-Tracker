@@ -27,6 +27,7 @@ python3 tests/test_executor.py                           # offline tests (fake R
 python3 tests/test_take_action.py                        # offline tests for the Take Action engine + pipeline
 python3 scripts/robinhood_executor.py --paper --take-action      # Take Action engine, full watchlist, NO orders
 python3 scripts/robinhood_executor.py --paper --take-action --tickers TSLA META
+python3 scripts/robinhood_executor.py --paper --take-action --engine regime      # user's 3-Regime engine drives entries, NO orders
 python3 tests/test_live_take_action.py                   # offline tests for live mode + phone approvals (fakes only)
 python3 scripts/robinhood_executor.py --setup-phone      # generate private ntfy topics for phone approvals
 python3 scripts/robinhood_executor.py --check-live       # login + account + phone round trip, NO orders
@@ -44,7 +45,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `118/118 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `122/122 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -229,15 +230,22 @@ days and take several minutes; run them in the background. Add a test to the fak
   FRED_API_KEY to .env". The key must never appear in a log line, an error or the page (request
   errors are replaced by a generic message). Never show the engine's placeholder driver text
   as if it were data.
-- 3-REGIME ENGINE (user's code pasted Dec 16 2026, truncated in export_batch_json): `scripts/regime_engine.py`,
-  NOT wired into report / paper / live yet. Regime ranges (TSLA 1-sigma IV, falls back to 0.85 x ATR5
-  without IV; META/MSFT/AVGO/ZS/CRWD/MRVL asymmetric 0.65/0.35 x ATR5 by DMX sign; others 0.85 x ATR5),
-  S_t scaling 11:46-15:29, TP 85% of the range, ACTIVE CALL at DMX >= 60 + ADX >= 30 expanding + spot
-  above the call trigger (puts mirror), Watch otherwise, Wait from 15:30. Triggers (user's choice) =
-  last completed 5-min candle high / low. Backtest (Sep 21 - Dec 15 2026, 12 tickers, 5-min candles):
-  ~10 entries/day, right direction 15 min later 52%, TP reached within 20 min ~1%, stop (candle low)
-  41%, avg -0.03 R; stricter DMX / ADX / VWAP variants looked better in-sample (57-63%) and failed
-  out of sample (17-34%). The user chose "backtest, then paper"; wiring waits for the user's go-ahead.
+- 3-REGIME ENGINE (user's code pasted Dec 16 2026, truncated in export_batch_json): `scripts/regime_engine.py`.
+  Regime ranges (TSLA 1-sigma ATM IV from the chain, 0.85 x ATR5 until IV is read; META/MSFT/AVGO/ZS/
+  CRWD/MRVL asymmetric 0.65/0.35 x ATR5 by DMX sign; others 0.85 x ATR5), S_t scaling 11:46-15:29, TP
+  85% of the range, ACTIVE CALL at DMX >= 60 + ADX >= 30 expanding + spot above the call trigger (puts
+  mirror), Watch otherwise, Wait from 15:30 and before 9:35 (no pre-9:35 confidence source). Triggers
+  (user's choice) = last completed 5-min candle high / low; no 3x1-min confirmation and no unplug rule
+  (user went back to this version). Session: `regime_reading` every poll into `st["regime3"]` (report
+  shows it under the Algorithmic Action, `regime_html`, `.r3`); with `--paper --take-action --engine
+  regime` (`broker.engine`), `regime_signal` turns ACTIVE CALL / PUT into BUY_CALL / BUY_PUT with the
+  3-Regime TP; exits, buy windows, 0DTE cutoff and the 5-min action hold are unchanged. LIVE REFUSES
+  `--engine regime` (session raises, CLI errors) until the user approves it. Backtests (Sep 21 - Dec 15
+  2026, 12 tickers): 5-min candle-break version ~10 entries/day, right direction 15 min later 52%,
+  TP within 20 min ~1%; stricter variants failed out of sample (17-34%); the 3x1-min confirmation
+  version (Dec 1-15, 1-min candles) was 37%; 106 rule / time-window combinations (trend, fade, VWAP,
+  opening range, prior-day levels, candle runs, volume spikes) peaked at ~53% held-out; overnight
+  3:49 PM -> 9:55 AM holds were ~coin flip and 5% stops gapped through (worst -22.9%).
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per
