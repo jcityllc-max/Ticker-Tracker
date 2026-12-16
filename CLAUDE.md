@@ -169,12 +169,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
   STOCK PROFIT TIERS (user's rule; PAPER stock only, `pos["tiers"]` set by StockPaperBroker, live stock
   unchanged until approved; `stock_tier`, `STOCK_TIER_WINDOWS`, checked in `stock_exit_reason` after the
-  stop): the take-profit counts as 100%; floors at break even / 30 / 50 / 75 / 90% of the way from the buy
-  price to the take-profit (ratchet, `R3_TIERS`); share price falling back under the highest floor -> sell
-  at the bid (`TIER_<n>PCT_OF_TP` / `TIER_BREAK_EVEN`). Active from 09:50 for shares bought 09:33-09:59 and
+  stop): the take-profit counts as 100%; floors at 10 / 30 / 50 / 75 / 90% of the way from the buy
+  price to the take-profit (ratchet, `STOCK_TIERS`; 10% replaced break even because the user wants
+  >= 46% winners); share price falling back under the highest floor -> sell at the bid (`TIER_<n>PCT_OF_TP`). Active from 09:50 for shares bought 09:33-09:59 and
   15:30-15:57 for any shares held. Backtest (3-Regime call signals, Sep 21 - Dec 15, share prices): all
   trades avg +0.019% -> +0.072% per trade; bought 09:33-09:59 -0.026% -> +0.321% (49 tier exits, many at
-  break even, so winners 46% -> 33%).
+  break even, so winners 46% -> 33%). With 10% as the lowest floor: all trades 57% winners, +0.100%;
+  bought 09:33-09:59 75% winners, +0.301% (halves: 80% / 72% winners). Break-even-free 30-90%: 54% / 59%.
 - Displayed report (user's request): `scripts/take_action_report.py` renders the user's three
   sections (Take Action summary, 0DTE scalp matrix, active triggers) as HTML with a 5-min
   `meta refresh`; written atomically. Table headers are sticky (each freezes while its table is on screen; user's request). Each ticker shows its setup / lock status (locked trigger +

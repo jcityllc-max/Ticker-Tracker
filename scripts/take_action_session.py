@@ -172,14 +172,16 @@ def stock_hold(entry_at: datetime) -> dict:
 
 
 # STOCK profit tiers (user's rule; paper stock only until approved for live, `pos["tiers"]`): the take-profit
-# counts as 100%; floors at break even, 30, 50, 75, 90% of the way from the buy price to the take-profit.
+# counts as 100%; floors at 10, 30, 50, 75, 90% of the way from the buy price to the take-profit.
 # Active from 09:50 for shares bought 09:33-09:59, and 15:30-15:57 for any shares still held.
 STOCK_TIER_WINDOWS = ((dtime(9, 50), dtime(10, 0)), (dtime(15, 30), dtime(15, 57)))
+# lowest floor 10% of the way, not break even (user wants >= 46% winners; break-even sales are not wins)
+STOCK_TIERS = (0.90, 0.75, 0.50, 0.30, 0.10)
 
 
 def stock_tier(pos: dict, spot: float, now: datetime) -> str | None:
     """Ratchet: each tier reached becomes the floor; price falling back under the highest floor
-    -> sell (reason). Below break even no floor yet (the 5% stop still applies)."""
+    -> sell (reason). Below 10% of the way no floor yet (the 5% stop still applies)."""
     if not pos.get("tiers") or pos["tp"] <= pos["entry_fill"]:
         return None
     t = now.time()
@@ -188,11 +190,11 @@ def stock_tier(pos: dict, spot: float, now: datetime) -> str | None:
     if not (early or late):
         return None
     frac = (spot - pos["entry_fill"]) / (pos["tp"] - pos["entry_fill"])
-    top = next((x for x in R3_TIERS if frac >= x), None)
+    top = next((x for x in STOCK_TIERS if frac >= x), None)
     if top is not None and (pos.get("tier") is None or top > pos["tier"]):
         pos["tier"] = top
     if pos.get("tier") is not None and frac < pos["tier"]:
-        return f"TIER_{int(round(pos['tier'] * 100))}PCT_OF_TP" if pos["tier"] else "TIER_BREAK_EVEN"
+        return f"TIER_{int(round(pos['tier'] * 100))}PCT_OF_TP"
     return None
 
 
@@ -1142,7 +1144,7 @@ class StockPaperBroker(PaperBroker):
                  "tiers": True}   # profit tiers: paper stock only until approved for live
         self.say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {self.qty} share(s) at ask {q['ask']:.2f} "
                  f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%); "
-                 f"profit tiers (break even / 30-90% of the way to the take-profit) from 09:50 if bought before 10:00 "
+                 f"profit tiers (10 / 30 / 50 / 75 / 90% of the way to the take-profit) from 09:50 if bought before 10:00 "
                  f"and 15:30-15:57 | cost ${q['ask'] * self.qty:,.2f}",
                  bid=q["bid"], ask=q["ask"], tp=tp)
         self.trades.append(trade)

@@ -367,11 +367,12 @@ def _st(prices, entry_t=at(9, 40), start=at(9, 48), tiers=True):
         if r:
             return r, start + timedelta(minutes=i)
     return None, p.get("tier")
-ok("stock tiers: from 09:50 for shares bought before 10:00; floor = highest tier of the way to the take-profit",
+ok("stock tiers: from 09:50 for shares bought before 10:00; floor = highest tier (10-90%) of the way to the take-profit",
    _st([109.5, 101.0])[0] is None                                       # 09:48-09:49: not yet
    and _st([100, 100, 107.8, 107.4])[0] == "TIER_75PCT_OF_TP"           # 78% reached, back under 75%
    and _st([100, 100, 103.2, 102.9])[0] == "TIER_30PCT_OF_TP"
-   and _st([100, 100, 100.5, 99.9])[0] == "TIER_BREAK_EVEN"
+   and _st([100, 100, 101.5, 100.9])[0] == "TIER_10PCT_OF_TP"          # lowest floor 10% of the way (not break even)
+   and _st([100, 100, 100.5, 99.9])[0] is None
    and _st([100, 100, 105.5, 105.1])[0] is None)                        # still above the 50% floor
 ok("stock tiers: 15:30-15:57 for any shares held; not 10:00-15:29 for later buys; paper only (live has no flag)",
    _st([104.0, 102.5], entry_t=at(13, 0), start=at(15, 30))[0] == "TIER_30PCT_OF_TP"
