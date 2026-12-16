@@ -82,6 +82,30 @@ R3_EXTENSION_S = 120   # 3-Regime (user's rule): once the locked take-profit is 
 R3_HOLD_SCHEDULE = ((dtime(10, 0), None), (dtime(11, 2), 15 * 60), (dtime(12, 1), 5 * 60))
 
 
+# 3-Regime early-entry profit tiers (user's rule): a trade bought 09:33-09:59 whose Parabolic Climax is
+# not reached by 09:50 takes the highest of 90% / 75% / 50% / 30% profit or break even
+R3_EARLY_END, R3_TIER_START = dtime(10, 0), dtime(9, 50)
+R3_TIERS = (0.90, 0.75, 0.50, 0.30, 0.0)
+
+
+def r3_early_tier(pos: dict, bid: float | None, now: datetime) -> tuple[str, float] | None:
+    """From 09:50, for a 3-Regime trade bought before 10:00: each tier the option's profit reaches
+    becomes the floor (ratchet: 0% break even, 30, 50, 75, 90%); when the bid falls back under the
+    highest floor reached, sell there (paper assumes the stop limit at the floor fills). Below
+    break even no floor is set yet (the 30% stop still applies). Returns (reason, price) or None."""
+    if not pos.get("r3") or pos["entry_at"].time() >= R3_EARLY_END or now.time() < R3_TIER_START or bid is None:
+        return None
+    gain = bid / pos["entry_fill"] - 1 if pos["entry_fill"] else 0.0
+    top = next((t for t in R3_TIERS if gain >= t), None)
+    if top is not None and (pos.get("tier") is None or top > pos["tier"]):
+        pos["tier"] = top
+    tier = pos.get("tier")
+    if tier is not None and gain < tier:
+        return (f"EARLY_TIER_{int(round(tier * 100))}PCT" if tier else "EARLY_TIER_BREAK_EVEN",
+                round(pos["entry_fill"] * (1 + tier), 2))
+    return None
+
+
 def r3_max_hold(entry_at: datetime) -> int | None:
     for end, secs in R3_HOLD_SCHEDULE:
         if entry_at.time() < end:
@@ -661,8 +685,11 @@ def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datet
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
              "entry_spot": spot, "entry_at": now, "entry_fill": opt["mid"],
              "entry_limit": opt["mid"], "tp": tp, "max_hold": r3_max_hold(now) if r3 else max_hold_seconds(now),
-             "state": "HOLDING", "fails": 0, "qty": qty}
-    if r3 and trade["max_hold"] is None:
+             "state": "HOLDING", "fails": 0, "qty": qty, "r3": r3}
+    if r3 and now.time() < R3_EARLY_END:
+        exit_txt = (f"hold until take-profit {tp:.2f} (+2-min extension); not reached by 09:50 -> highest of 90/75/50/30% "
+                    f"profit or break even; {int(STOP_LOSS_PCT * 100)}% stop; 15:57 close")
+    elif r3 and trade["max_hold"] is None:
         exit_txt = f"hold until take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or the 15:57 close"
     elif r3:
         exit_txt = (f"take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or after "
@@ -898,8 +925,18 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
             say(sym, "CLIMAX HOLD", f"take-profit {pos['tp']:.2f} reached (spot {spot:.2f}): holding 2 min until "
                 f"{pos['ext']['until']:%H:%M:%S}; stop limit at option bid {floor:.2f} protects the take-profit value")
             return
+        tier_before = pos.get("tier")
+        early = r3_early_tier(pos, bid, now)
+        if pos.get("tier") is not None and pos.get("tier") != tier_before:
+            lvl = "break even" if not pos["tier"] else "+%d%%" % round(pos["tier"] * 100)
+            say(sym, "PROFIT FLOOR", f"climax not reached by 09:50: option bid {bid:.2f} -> floor {lvl} "
+                f"({pos['entry_fill'] * (1 + pos['tier']):.2f})")
         if (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
             reason = "PARABOLIC_CLIMAX_TP"
+        elif early:
+            if _sim_exit(pos, early[0], spot, now, getattr(broker, "qty", pos.get("qty", 1)), say, price=early[1]):
+                st["position"] = None
+            return
         elif bid is not None and bid <= stop_bid:
             reason = f"STOP_LOSS_{int(round(stop_pct * 100))}PCT"
             say(sym, "STOP LOSS", f"option bid {bid:.2f} <= {stop_bid:.2f} ({int(round(stop_pct * 100))}% below entry "

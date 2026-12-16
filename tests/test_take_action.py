@@ -338,6 +338,27 @@ ok("3-Regime exit: held 2 min, then sold at the greater of the extension value a
    early and ste["position"] is None and pe["exit_fill"] == 2.50 and pe["exit_reason"] == "CLIMAX_2MIN_EXTENSION"
    and stf["position"] is None and pf["exit_fill"] == 2.00 and pf["exit_reason"] == "CLIMAX_TP_FLOOR", (pe, pf))
 
+# 09:33-09:59 entries: climax not reached by 09:50 -> highest of 90/75/50/30% profit or break even (ratchet)
+def _tp(bids, entry_t=at(9, 40)):
+    p = {"r3": True, "entry_at": entry_t, "entry_fill": 1.00}
+    out = None
+    for i, b in enumerate(bids):
+        out = tas.r3_early_tier(p, b, at(9, 45) + timedelta(minutes=i))
+        if out:
+            break
+    return out, p.get("tier")
+ok("3-Regime early tiers: nothing before 09:50; then a floor at each tier reached, sold when the bid falls back under it",
+   _tp([2.5, 0.9])[0] is None                                  # 09:45 +150%, 09:46 below: before 09:50, no tier
+   and _tp([1.0] * 5 + [1.55, 1.80, 1.70])[0] == ("EARLY_TIER_75PCT", 1.75)
+   and _tp([1.0] * 5 + [1.35, 1.29])[0] == ("EARLY_TIER_30PCT", 1.30)
+   and _tp([1.0] * 5 + [1.95, 1.85])[0] == ("EARLY_TIER_90PCT", 1.90)
+   and _tp([1.0] * 5 + [1.10, 0.99])[0] == ("EARLY_TIER_BREAK_EVEN", 1.00)
+   and _tp([1.0] * 5 + [1.52, 1.60, 1.51])[0] is None)          # still above the 50% floor
+ok("3-Regime early tiers: below break even no floor yet; only trades bought 09:33-09:59; others unaffected",
+   _tp([0.8] * 10)[0] is None and _tp([0.8] * 6)[1] is None
+   and _tp([1.0] * 5 + [1.35, 1.0], entry_t=at(10, 5))[0] is None
+   and tas.r3_early_tier({"entry_at": at(9, 40), "entry_fill": 1.0}, 0.5, at(9, 55)) is None)
+
 try:
     tas.run_take_action(["TSLA"], live=True, engine="regime"); live_r = False
 except ValueError:
@@ -758,6 +779,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 129
+TOTAL = 131
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

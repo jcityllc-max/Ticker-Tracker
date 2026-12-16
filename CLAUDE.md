@@ -45,7 +45,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `129/129 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `131/131 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -243,6 +243,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   ENTRY time (user's rule, theta decay; `R3_HOLD_SCHEDULE` / `r3_max_hold`; `regime_signal` marks the
   row `r3`): 10:00-11:01 -> 15 min, 11:02-12:00 -> 5 min; 09:33-09:59 and afternoon entries have none
   (held until take-profit +2-min extension, 30% stop or the 15:57 close).
+  EARLY PROFIT TIERS (user's rule, OPTIONS only; `r3_early_tier`, `R3_TIERS`, `R3_TIER_START`): a regime
+  option bought 09:33-09:59 whose climax is not reached by 09:50 ratchets a profit floor from 09:50 -
+  each tier the option's profit reaches (break even, +30, +50, +75, +90%) becomes the floor; when the
+  bid falls back under the highest floor it sells there (`EARLY_TIER_<n>PCT` / `EARLY_TIER_BREAK_EVEN`;
+  paper assumes the stop limit at the floor fills). Below break even no floor yet (30% stop applies).
+  Estimate with tiers: 548 trades, 44% winners, avg +2.1% of premium (both halves); 09:33-09:59
+  entries 35% winners / +7.1% (tiers 70, stop 38, TP 4).
   TAKE-PROFIT LOCK + 2-MIN EXTENSION (user's rule, `regime_track` / `regime_extension`, `R3_EXTENSION_S`):
   the climax at the moment a direction triggers (ACTIVE) is locked in `st["r3lock"]` and kept until
   price reaches it (later readings don't move it; only the other direction triggering replaces an
