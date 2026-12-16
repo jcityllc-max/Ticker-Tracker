@@ -76,6 +76,7 @@ ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 OPTION_BUY_WINDOWS = ((dtime(9, 33), dtime(12, 1)), (dtime(15, 31), dtime(15, 57)))
 ABANDON = dtime(15, 57)     # options 0DTE safety close: sells start 15:57 so all is out by 15:58
 ZERO_DTE_BUY_END = dtime(15, 28)   # user's rule: a contract expiring TODAY is never bought from 15:28 on
+R3_EXTENSION_S = 120   # 3-Regime (user's rule): once the locked take-profit is reached, hold 2 min for extension
                                    # (the 15:31-15:56 window is for later expiries only; stock unaffected)
 STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
 STRIKE_OFFSET = 5.0         # calls: strike nearest spot + $5, puts: spot - $5 (user's rule) ...
@@ -681,6 +682,28 @@ def _sim_exit(trade: dict, reason: str, spot: float, now: datetime, qty: int, sa
     return True
 
 
+def regime_extension(sym: str, st: dict, pos: dict, spot: float, now: datetime, broker, say) -> None:
+    """3-Regime exit after the take-profit (user's rule): held 2 minutes, then sold at the greatest of
+    the 2-minute extension value and the take-profit / stop value. Paper: a stop limit at the option
+    bid seen at the take-profit (never below the 30% stop) sells at that floor if the bid drops under
+    it; otherwise the bid when the 2 minutes end (>= the floor). Paper assumes the stop limit fills."""
+    w = pos["ext"]
+    try:
+        bid = ex.get_option_quote(pos["opt"]["id"])["bid"]
+    except Exception:
+        bid = None
+    if bid is not None and bid < w["floor"]:
+        price, reason = w["floor"], "CLIMAX_TP_FLOOR"
+    elif now >= w["until"] or now.time() >= ABANDON:
+        if bid is None:
+            return
+        price, reason = max(bid, w["floor"]), "CLIMAX_2MIN_EXTENSION"
+    else:
+        return
+    if _sim_exit(pos, reason, spot, now, getattr(broker, "qty", pos.get("qty", 1)), say, price=price):
+        st["position"] = None
+
+
 # ---------------------------------------------------------------- one ticker, one poll
 
 def _on_entered(st: dict, trade: dict, sig: str, side: str, at: datetime) -> None:
@@ -725,11 +748,43 @@ def regime_reading(sym: str, st: dict, now: datetime, spot: float, bars: list[di
         return {"state": "Wait", "why": f"unavailable ({str(e)[:60]})", "error": True}
 
 
-def regime_signal(r: dict | None, row: dict) -> tuple[str, dict]:
-    """3-Regime state -> (signal code, row for the entry with the 3-Regime climax as take-profit)."""
+def regime_track(st: dict, r: dict | None, spot: float, now: datetime, say=None, sym: str = "") -> dict | None:
+    """3-Regime take-profit lock (user's rule): the Parabolic Climax at the moment a direction
+    triggers (ACTIVE) is locked and kept until price reaches it (REACHED), then the 2-minute
+    extension runs (DONE after R3_EXTENSION_S). A new lock starts only when there is none, the old
+    one is done, or the OTHER direction triggers. Returns the lock (st["r3lock"])."""
+    lk = st.get("r3lock")
+    if lk and lk["at"].date() != now.date():
+        lk = st["r3lock"] = None
+    if lk and lk["status"] == "ACTIVE" and ((spot >= lk["tp"]) if lk["side"] == "call" else (spot <= lk["tp"])):
+        lk.update(status="REACHED", reached_at=now, reached_spot=spot)
+        if say:
+            say(sym, "3-REGIME TP", f"{lk['side'].upper()} take-profit ${lk['tp']:.2f} (locked {lk['at']:%H:%M}) reached "
+                f"(spot {spot:.2f}); 2-minute extension until {now + timedelta(seconds=R3_EXTENSION_S):%H:%M:%S}")
+    if lk and lk["status"] == "REACHED" and now >= lk["reached_at"] + timedelta(seconds=R3_EXTENSION_S):
+        lk.update(status="DONE", done_at=now, done_spot=spot)
+    if r and not r.get("error") and r["state"].startswith("ACTIVE"):
+        side = "call" if r["state"] == "ACTIVE CALL EXECUTION" else "put"
+        if not lk or lk["status"] == "DONE" or (lk["side"] != side and lk["status"] == "ACTIVE"):
+            if lk and lk["status"] == "ACTIVE" and say:
+                say(sym, "3-REGIME LOCK", f"{lk['side'].upper()} lock replaced: the {side} direction triggered")
+            lk = st["r3lock"] = {"side": side, "trigger": r[f"{side}_trigger"], "tp": r[f"{side}_tp"],
+                                 "at": now, "status": "ACTIVE"}
+            if say:
+                say(sym, "3-REGIME LOCK", f"{side.upper()} triggered {'>' if side == 'call' else '<'} "
+                    f"${lk['trigger']:.2f}; take-profit locked at ${lk['tp']:.2f} until reached")
+    return st.get("r3lock")
+
+
+def regime_signal(r: dict | None, row: dict, lock: dict | None = None) -> tuple[str, dict]:
+    """3-Regime state -> (signal code, row for the entry with the LOCKED 3-Regime climax as take-profit)."""
     if not r or r.get("error") or not r["state"].startswith("ACTIVE"):
         return "WAIT", row
     call = r["state"] == "ACTIVE CALL EXECUTION"
+    if lock and lock["side"] == ("call" if call else "put"):
+        if lock["status"] != "ACTIVE":
+            return "WAIT", row   # take-profit reached: no new entry until the next trigger
+        r = dict(r, **{f"{lock['side']}_tp": lock["tp"]})
     md = (f"🟢 **3-Regime ACTIVE CALL** *(> ${r['call_trigger']:.2f})*<br>↳ *Take Profit @ **${r['call_tp']:.2f}***"
           if call else f"🔴 **3-Regime ACTIVE PUT** *(< ${r['put_trigger']:.2f})*<br>↳ *Take Profit @ **${r['put_tp']:.2f}***")
     return ("BUY_CALL" if call else "BUY_PUT"), dict(row, call_tp=r["call_tp"], put_tp=r["put_tp"], action_md=md)
@@ -777,10 +832,12 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         momentum_step(st, now, spot, bars, forming, row, say, sym)
 
     st["regime3"] = regime_reading(sym, st, now, spot, bars, daily, row)
+    use_r3 = getattr(broker, "engine", "take_action") == "regime"
+    lock = regime_track(st, st["regime3"], spot, now, say if use_r3 else None, sym)
     sig = row["signal_code"]
-    if getattr(broker, "engine", "take_action") == "regime":
+    if use_r3:
         # user's 3-Regime engine drives entries (paper / report only); the main engine is commentary
-        sig, row = regime_signal(st["regime3"], row)
+        sig, row = regime_signal(st["regime3"], row, lock)
         if sig != st["last_sig"]:
             st["last_sig"] = sig
             r3 = st["regime3"] or {}
@@ -804,6 +861,9 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     if pos and pos.get("working"):  # paper climax sell order resting (up to 60 s)
         broker.work(sym, st, pos, spot, now)
         return
+    if pos and pos.get("ext"):  # 3-Regime: take-profit reached, 2-minute extension running
+        regime_extension(sym, st, pos, spot, now, broker, say)
+        return
     if pos:
         reason = None
         stop_pct = getattr(broker, "stop_loss_pct", STOP_LOSS_PCT)
@@ -813,6 +873,14 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         except Exception:
             bid = None  # no quote this poll: stop loss checked again next poll
         pos["last_bid"] = bid
+        if ((pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"])) \
+                and getattr(broker, "engine", "take_action") == "regime" and now.time() < ABANDON:
+            # user's 3-Regime rule: hold 2 more minutes; the take-profit (or stop) value is the floor
+            floor = max(bid or 0.0, stop_bid)
+            pos["ext"] = {"until": now + timedelta(seconds=R3_EXTENSION_S), "floor": floor, "spot": spot}
+            say(sym, "CLIMAX HOLD", f"take-profit {pos['tp']:.2f} reached (spot {spot:.2f}): holding 2 min until "
+                f"{pos['ext']['until']:%H:%M:%S}; stop limit at option bid {floor:.2f} protects the take-profit value")
+            return
         if (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
             reason = "PARABOLIC_CLIMAX_TP"
         elif bid is not None and bid <= stop_bid:

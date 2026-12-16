@@ -45,7 +45,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `122/122 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `127/127 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -239,7 +239,15 @@ days and take several minutes; run them in the background. Add a test to the fak
   (user went back to this version). Session: `regime_reading` every poll into `st["regime3"]` (report
   shows it under the Algorithmic Action, `regime_html`, `.r3`); with `--paper --take-action --engine
   regime` (`broker.engine`), `regime_signal` turns ACTIVE CALL / PUT into BUY_CALL / BUY_PUT with the
-  3-Regime TP; exits, buy windows, 0DTE cutoff and the 5-min action hold are unchanged. LIVE REFUSES
+  3-Regime TP; buy windows, 0DTE cutoff, 30% stop, time limits and the 5-min action hold are unchanged.
+  TAKE-PROFIT LOCK + 2-MIN EXTENSION (user's rule, `regime_track` / `regime_extension`, `R3_EXTENSION_S`):
+  the climax at the moment a direction triggers (ACTIVE) is locked in `st["r3lock"]` and kept until
+  price reaches it (later readings don't move it; only the other direction triggering replaces an
+  unreached lock); entries use the locked TP; no new entry during the extension. A regime position
+  reaching its TP is not sold at once: held 2 min (`pos["ext"]`), protected by a stop limit at the
+  option bid seen at the TP (never below the 30% stop); bid under it -> sold at that floor
+  (`CLIMAX_TP_FLOOR`), else at 2 min (or 15:57) the bid (`CLIMAX_2MIN_EXTENSION`), i.e. the greatest
+  of extension / TP / stop value. Paper assumes the stop limit fills. Report shows the locked TP. LIVE REFUSES
   `--engine regime` (session raises, CLI errors) until the user approves it. Backtests (Sep 21 - Dec 15
   2026, 12 tickers): 5-min candle-break version ~10 entries/day, right direction 15 min later 52%,
   TP within 20 min ~1%; stricter variants failed out of sample (17-34%); the 3x1-min confirmation

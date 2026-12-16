@@ -290,6 +290,54 @@ ent_r = ev(lines_r, "ENTRY (SIM)")
 ok("3-Regime paper day: entries come only from 3-Regime ACTIVE signals, inside the buy windows, NO orders",
    calls_r == [] and any("3-Regime engine drives entries" in l for l in lines_r) and ent_r
    and all("3-Regime ACTIVE" in l and ("09:33" <= l[:5] <= "12:00" or "15:31" <= l[:5] <= "15:56") for l in ent_r), ent_r[:3])
+# take-profit locked when the direction triggers, kept until reached, then a 2-minute extension (user's rule)
+_A = lambda tp, side="CALL": {"state": f"ACTIVE {side} EXECUTION", "call_trigger": 100.0, "put_trigger": 99.0,
+                              "call_tp": tp, "put_tp": tp}
+st_r = tas.new_state(); t0r = at(10, 0)
+lk1 = dict(tas.regime_track(st_r, _A(110.0), 100.5, t0r))
+lk2 = tas.regime_track(st_r, _A(115.0), 101.0, t0r + timedelta(minutes=5))
+sg_locked = tas.regime_signal(_A(115.0), _row, lk2)
+ok("3-Regime lock: take-profit fixed at the trigger moment (110) while later readings move it (115); entries use it",
+   lk1["tp"] == 110.0 and lk2["tp"] == 110.0 and lk2["status"] == "ACTIVE" and sg_locked[0] == "BUY_CALL"
+   and sg_locked[1]["call_tp"] == 110.0 and "$110.00" in sg_locked[1]["action_md"], (lk1, lk2))
+tas.regime_track(st_r, None, 110.2, t0r + timedelta(minutes=8))
+reached = dict(st_r["r3lock"])
+html_reached = tar_.regime_html(st_r)
+during = tas.regime_signal(_A(120.0), _row, tas.regime_track(st_r, _A(120.0), 110.5, t0r + timedelta(minutes=9)))
+lk3 = dict(tas.regime_track(st_r, None, 111.0, t0r + timedelta(minutes=10)))
+lk4 = tas.regime_track(st_r, _A(120.0), 111.0, t0r + timedelta(minutes=11))
+ok("3-Regime lock: reached -> 2-minute extension (no new entry) -> done; the next trigger locks a new take-profit",
+   reached["status"] == "REACHED" and during[0] == "WAIT" and lk3["status"] == "DONE" and lk3["done_spot"] == 111.0
+   and lk4["status"] == "ACTIVE" and lk4["tp"] == 120.0 and "reached 10:08" in html_reached
+   and "2-min extension" in html_reached, (reached, lk3, html_reached))
+st_p = tas.new_state()
+tas.regime_track(st_p, _A(110.0), 100.5, t0r)
+lkp = tas.regime_track(st_p, _A(95.0, "PUT"), 99.0, t0r + timedelta(minutes=5))
+ok("3-Regime lock: the other direction triggering replaces an unreached lock; the report shows the locked TP",
+   lkp["side"] == "put" and lkp["tp"] == 95.0 and "PUT locked 10:05" in tar_.regime_html(st_p)
+   and "TP locked <b>$95.00</b>" in tar_.regime_html(st_p), tar_.regime_html(st_p))
+_said = []
+_q = {"bid": 2.50, "ask": 2.60}
+real_qr = ex.get_option_quote
+ex.get_option_quote = lambda oid: dict(_q)
+try:
+    def _pos():
+        return {"ticker": "TSLA", "contract": "C", "opt": {"id": "x"}, "entry_at": t0r, "entry_fill": 1.50,
+                "tp": 110.0, "fails": 0, "state": "HOLDING", "side": "call",
+                "ext": {"until": t0r + timedelta(minutes=2), "floor": 2.00, "spot": 110.0}}
+    _pb = types.SimpleNamespace(qty=1)
+    pe = _pos(); ste = {"position": pe}
+    tas.regime_extension("TSLA", ste, pe, 110.5, t0r + timedelta(seconds=60), _pb, lambda *a, **k: _said.append(a))
+    early = ste["position"] is pe
+    tas.regime_extension("TSLA", ste, pe, 111.0, t0r + timedelta(seconds=120), _pb, lambda *a, **k: _said.append(a))
+    pf = _pos(); stf = {"position": pf}; _q["bid"] = 1.80
+    tas.regime_extension("TSLA", stf, pf, 109.0, t0r + timedelta(seconds=30), _pb, lambda *a, **k: _said.append(a))
+finally:
+    ex.get_option_quote = real_qr
+ok("3-Regime exit: held 2 min, then sold at the greater of the extension value and the take-profit floor",
+   early and ste["position"] is None and pe["exit_fill"] == 2.50 and pe["exit_reason"] == "CLIMAX_2MIN_EXTENSION"
+   and stf["position"] is None and pf["exit_fill"] == 2.00 and pf["exit_reason"] == "CLIMAX_TP_FLOOR", (pe, pf))
+
 try:
     tas.run_take_action(["TSLA"], live=True, engine="regime"); live_r = False
 except ValueError:
@@ -450,6 +498,13 @@ csell = [i for i, l in enumerate(lines) if " CLIMAX SELL " in l]
 ok("paper: Parabolic Climax places a sell at midpoint + 10% (CLIMAX SELL), then exits at that limit",
    csell and "+ 10% of spread" in lines[csell[0]]
    and any("PARABOLIC_CLIMAX_TP" in l and " at limit " in l for l in lines[csell[0]:]) and calls == [], lines[csell[0]] if csell else ent[:2])
+
+summ_rs, lines_rs, calls_rs = run_session(steep, at(9, 25), engine="regime")
+hold_rs = ev(lines_rs, "CLIMAX HOLD")
+ext_rs = [l for l in lines_rs if "CLIMAX_2MIN_EXTENSION" in l or "CLIMAX_TP_FLOOR" in l]
+ok("3-Regime paper day: take-profit reached -> 2-minute hold -> sold by the extension rule, NO orders",
+   calls_rs == [] and hold_rs and ext_rs and "PARABOLIC_CLIMAX_TP " not in " ".join(ev(lines_rs, "EXIT (SIM)")),
+   (hold_rs[:1], ext_rs[:1], ev(lines_rs, "EXIT (SIM)")[:3]))
 
 # working climax order: bid never reaches the limit -> closes at the midpoint after 60 s
 said2 = []
@@ -692,6 +747,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 122
+TOTAL = 127
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

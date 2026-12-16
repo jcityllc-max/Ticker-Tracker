@@ -307,8 +307,26 @@ def _live_locks(st: dict) -> list[dict]:
 def regime_html(st: dict) -> str:
     """One compact 3-Regime line under the Algorithmic Action (user's 3-Regime engine, regime_engine.py)."""
     r = st.get("regime3")
+    lk = st.get("r3lock")
+    if lk:  # user's rule: the take-profit locked when the direction triggered, kept until reached
+        icon = "🟢" if lk["side"] == "call" else "🔴"
+        trig = f"{'&gt;' if lk['side'] == 'call' else '&lt;'} {_money(lk['trigger'])}"
+        if lk["status"] == "ACTIVE":
+            body = (f"{icon} <b>{lk['side'].upper()} locked {lk['at']:%H:%M}</b> {trig} · TP locked "
+                    f"<b>{_money(lk['tp'])}</b>")
+        elif lk["status"] == "REACHED":
+            body = (f"🎯 {lk['side'].upper()} TP <b>{_money(lk['tp'])}</b> reached {lk['reached_at']:%H:%M} · "
+                    f"2-min extension to {lk['reached_at'] + timedelta(seconds=120):%H:%M:%S}")
+        else:
+            body = (f"✅ {lk['side'].upper()} TP {_money(lk['tp'])} reached {lk['reached_at']:%H:%M} · "
+                    f"after 2 min {_money(lk['done_spot'])}")
+        if lk["status"] != "DONE":
+            return f"<div class='r3'><small>3-Regime:</small> {body}</div>"
+        last = f"<br><small>{body}</small>"
+    else:
+        last = ""
     if not r:
-        return ""
+        return f"<div class='r3'><small>3-Regime:</small>{last}</div>" if last else ""
     state = r["state"]
     if state.startswith("ACTIVE") or state.endswith("Watch"):
         call = "CALL" in state or state.startswith("Call")
@@ -318,7 +336,7 @@ def regime_html(st: dict) -> str:
                 f"<b>{_money(r['call_tp'] if call else r['put_tp'])}</b>")
     else:
         body = "⏳ Wait" + (f" <small>({_e(r['why'])})</small>" if r.get("why") else "")
-    return f"<div class='r3'><small>3-Regime:</small> {body}</div>"
+    return f"<div class='r3'><small>3-Regime:</small> {body}{last}</div>"
 
 
 def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
