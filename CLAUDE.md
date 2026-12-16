@@ -44,7 +44,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `114/114 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `118/118 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -137,6 +137,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   live, `window_block` / `window_text`): options buy 09:33-12:00 and 15:31-15:56 only (pause
   12:01-15:30, `OPTION_BUY_WINDOWS`); stock buys 09:33 until the 15:57 closing sale
   (`STOCK_BUY_WINDOWS`); never 10:55-11:00 (anchor block). Re-checked after phone approval.
+  0DTE (user's rule): a contract expiring TODAY is never bought from `ZERO_DTE_BUY_END` 15:28
+  (`zero_dte_block`, checked on the chosen contract in paper and live and again after approval), so
+  the 15:31-15:56 option window only applies to later expiries. Stock is unaffected.
 - Take Action exits (user's rule, replaces `HOLDING_PERIODS` and the earlier "exit immediately on
   Exit Fast" guardrail): exits are not instant. Exit at the Parabolic Climax take-profit; or at
   the stop loss (user's rule): the option's bid falls `STOP_LOSS_PCT` = 30% below the entry
@@ -225,8 +228,16 @@ days and take several minutes; run them in the background. Add a test to the fak
   release times); the column shows today's releases and the next one. No key -> "add
   FRED_API_KEY to .env". The key must never appear in a log line, an error or the page (request
   errors are replaced by a generic message). Never show the engine's placeholder driver text
-  as if it were data. The user's example uses
-  a newer "3-Regime" engine (S_t) that was pasted truncated and is not implemented.
+  as if it were data.
+- 3-REGIME ENGINE (user's code pasted Dec 16 2026, truncated in export_batch_json): `scripts/regime_engine.py`,
+  NOT wired into report / paper / live yet. Regime ranges (TSLA 1-sigma IV, falls back to 0.85 x ATR5
+  without IV; META/MSFT/AVGO/ZS/CRWD/MRVL asymmetric 0.65/0.35 x ATR5 by DMX sign; others 0.85 x ATR5),
+  S_t scaling 11:46-15:29, TP 85% of the range, ACTIVE CALL at DMX >= 60 + ADX >= 30 expanding + spot
+  above the call trigger (puts mirror), Watch otherwise, Wait from 15:30. Triggers (user's choice) =
+  last completed 5-min candle high / low. Backtest (Sep 21 - Dec 15 2026, 12 tickers, 5-min candles):
+  ~10 entries/day, right direction 15 min later 52%, TP reached within 20 min ~1%, stop (candle low)
+  41%, avg -0.03 R; stricter DMX / ADX / VWAP variants looked better in-sample (57-63%) and failed
+  out of sample (17-34%). The user chose "backtest, then paper"; wiring waits for the user's go-ahead.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

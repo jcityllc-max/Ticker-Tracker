@@ -308,6 +308,28 @@ ok("session: option buys only 09:33-12:00 and 15:31-15:56, never 10:55-11:00",
    entries and all(("09:33" <= l[:5] <= "12:00" or "15:31" <= l[:5] <= "15:56") and not ("10:55" <= l[:5] < "11:00")
                    for l in entries), entries)
 _d = lambda h, m: datetime(2026, 12, 9, h, m, tzinfo=EST)
+_o = {"expiration": "2026-12-09"}
+ok("0DTE: a contract expiring today is not bought from 15:28; later expiries keep the 15:31-15:56 window",
+   tas.zero_dte_block(_o, _d(15, 27)) is None and tas.zero_dte_block(_o, _d(15, 28))
+   and tas.zero_dte_block({"expiration": "2026-12-11"}, _d(15, 40)) is None)
+import regime_engine as rg
+_ti = lambda spot, dmx, adx, exp=True, sym="NVDA": rg.TickerInput(sym, spot, 101.0, 99.0, dmx, adx, exp, 0.0, 95.0, 4.0)
+e1, e2 = rg.evaluate(_ti(101.5, 65, 32), _d(10, 0)), rg.evaluate(_ti(100.5, 65, 32), _d(10, 0))
+ok("3-Regime: DMX >= 60, ADX >= 30 expanding -> ACTIVE CALL above the trigger, Call Watch below; TP = 85% to projected high",
+   e1["state"] == "ACTIVE CALL EXECUTION" and e2["state"] == "Call Watch" and e1["projected_high"] == round(101.5 + 0.85 * 4.0, 2)
+   and e1["call_tp"] == round(101.5 + 0.85 * (e1["projected_high"] - 101.5), 2), (e1, e2))
+e3 = rg.evaluate(_ti(98.5, -70, 35), _d(10, 0))
+e4 = rg.evaluate(_ti(101.5, 65, 32), _d(15, 35))
+e5 = rg.evaluate(_ti(101.5, 65, 32), _d(9, 34))
+e6 = rg.evaluate(_ti(101.5, 55, 32), _d(10, 0))
+ok("3-Regime: puts mirror; Wait after 15:30; pre-9:35 needs confidence > 65; DMX 55 -> Wait with what is missing",
+   e3["state"] == "ACTIVE PUT EXECUTION" and e4["state"] == "Wait" and e5["state"] == "Wait"
+   and e6["state"] == "Wait" and "DMX ±60 (now +55)" in e6["why"], (e3["state"], e4, e5["why"], e6["why"]))
+e7 = rg.evaluate(_ti(100.0, 65, 32, sym="MSFT"), _d(13, 0))
+s7 = rg.compute_time_scaling_factor(_d(13, 0))[0]
+ok("3-Regime: regime 2 asymmetric range (bull: +0.65 / -0.35 x ATR5) scaled by S_t after 11:46",
+   abs(s7 - (180 / 390) ** 0.5) < 1e-3 and e7["projected_high"] == round(100 + 0.65 * 4.0 * s7, 2)
+   and e7["projected_low"] == round(100 - 0.35 * 4.0 * s7, 2) and rg.candle_triggers([{"high": 5.0, "low": 4.0}]) == (5.0, 4.0))
 ok("buy windows: options 09:33-12:00 + 15:31-15:56, stock 09:33-15:56; 3:57 safety close (all out by 3:58)",
    tas.window_block(_d(9, 32), False) and not tas.window_block(_d(9, 33), False) and not tas.window_block(_d(12, 0), False)
    and tas.window_block(_d(12, 1), False) and tas.window_block(_d(15, 30), False) and not tas.window_block(_d(15, 31), False)
@@ -646,6 +668,6 @@ ok("report: supply / demand walls column filled in a session from the hourly his
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 114
+TOTAL = 118
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

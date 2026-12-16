@@ -74,6 +74,8 @@ ANCHOR_BLOCK = (dtime(10, 55), dtime(11, 0))
 # must sell by 15:58); stock 09:33 until the 15:57 closing sale. The 10:55-11:00 anchor block applies too.
 OPTION_BUY_WINDOWS = ((dtime(9, 33), dtime(12, 1)), (dtime(15, 31), dtime(15, 57)))
 ABANDON = dtime(15, 57)     # options 0DTE safety close: sells start 15:57 so all is out by 15:58
+ZERO_DTE_BUY_END = dtime(15, 28)   # user's rule: a contract expiring TODAY is never bought from 15:28 on
+                                   # (the 15:31-15:56 window is for later expiries only; stock unaffected)
 STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
 STRIKE_OFFSET = 5.0         # calls: strike nearest spot + $5, puts: spot - $5 (user's rule) ...
 STRIKE_OFFSET_MAX_PCT = 0.02  # ... but never more than 2% of the stock price away
@@ -182,6 +184,13 @@ def window_text(stock: bool) -> str:
     wins = STOCK_BUY_WINDOWS if stock else OPTION_BUY_WINDOWS
     last = lambda t: (datetime.combine(datetime(2000, 1, 1).date(), t) - timedelta(minutes=1)).time()
     return " and ".join(f"{a:%H:%M}-{last(b):%H:%M}" for a, b in wins)
+
+
+def zero_dte_block(opt: dict, now: datetime) -> str | None:
+    """User's rule: no buying a contract that expires today from 15:28 on."""
+    if str(opt.get("expiration")) == now.strftime("%Y-%m-%d") and now.time() >= ZERO_DTE_BUY_END:
+        return f"0DTE contract: no buys from {ZERO_DTE_BUY_END:%H:%M}"
+    return None
 
 
 def window_block(now: datetime, stock: bool) -> str | None:
@@ -631,6 +640,9 @@ def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datet
     except Exception as e:
         say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no usable contract: {e}")
         return None
+    if zero_dte_block(opt, now):
+        say(sym, "NO ENTRY", f"{sig}: {zero_dte_block(opt, now)} ({opt['expiration']})")
+        return None
     tp = row["call_tp"] if side == "call" else row["put_tp"]
     contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
@@ -835,7 +847,7 @@ def hold_text(now: datetime, stock: bool = False) -> str:
         if h["min_hold"]:
             return f"stock{win}: {h['min_hold'] // 60}-{h['max_hold'] // 60} min (Climax after {h['min_hold'] // 60}); stop -5%"
         return f"stock{win}: Parabolic Climax or {h['max_hold'] // 60} min; stop -5%"
-    return (f"options (buys {window_text(False)}; all sold by 15:58): Parabolic Climax or "
+    return (f"options (buys {window_text(False)}, 0DTE not after {ZERO_DTE_BUY_END:%H:%M}; all sold by 15:58): Parabolic Climax or "
             f"{max_hold_seconds(now) // 60} min; stop -30% on the option")
 
 
@@ -1011,6 +1023,10 @@ class LiveBroker:
             self.say(sym, "NO ENTRY", f"{sig} at {spot:.2f} but no usable contract: {e}")
             _on_skipped(st, sig, side, now)
             return
+        if zero_dte_block(opt, now):
+            self.say(sym, "NO ENTRY", f"{sig}: {zero_dte_block(opt, now)} ({opt['expiration']})")
+            _on_skipped(st, sig, side, now)
+            return
         limit = opt["mid"]  # user's rule: fill only at the midpoint
         cost = limit * 100 * self.qty
         try:
@@ -1046,7 +1062,7 @@ class LiveBroker:
         now = ex._now()
         if self.stopped:
             return {"status": "STOPPED"}
-        if not ex.market_open(now) or window_block(now, False):
+        if not ex.market_open(now) or window_block(now, False) or zero_dte_block(ctx["opt"], now):
             return {"status": "OUTSIDE_ENTRY_WINDOW"}
         opt = ctx["opt"]  # always the approved midpoint limit: never pays more than you approved
         order = ex.rh.orders.order_buy_option_limit(**ex._acct(),
