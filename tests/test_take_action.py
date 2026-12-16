@@ -506,10 +506,16 @@ ok("3-Regime paper day: take-profit reached -> 2-minute hold -> sold by the exte
    calls_rs == [] and hold_rs and ext_rs and "PARABOLIC_CLIMAX_TP " not in " ".join(ev(lines_rs, "EXIT (SIM)")),
    (hold_rs[:1], ext_rs[:1], ev(lines_rs, "EXIT (SIM)")[:3]))
 ex_rs = ev(lines_rs, "EXIT (SIM)")
-ok("3-Regime: no time limit - every trade held until take-profit (+2 min), the 30% stop or the 15:57 close",
-   ex_rs and not any("TIME_LIMIT" in l for l in ex_rs + ev(lines_r, "EXIT (SIM)"))
-   and all(any(k in l for k in ("CLIMAX_2MIN_EXTENSION", "CLIMAX_TP_FLOOR", "STOP_LOSS", "SAFETY_CLOSE", "SESSION_END"))
-           for l in ex_rs) and all("hold until take-profit" in l for l in ev(lines_rs, "ENTRY (SIM)")), ex_rs[:4])
+ok("3-Regime time limits by entry time: before 10:00 none, 10:00-11:01 15 min, 11:02-12:00 5 min, afternoon none",
+   [tas.r3_max_hold(at(h, m)) for h, m in ((9, 40), (9, 59), (10, 0), (11, 1), (11, 2), (12, 0), (15, 35))]
+   == [None, None, 900, 900, 300, 300, None])
+_ent_rs = ev(lines_rs, "ENTRY (SIM)")
+_tl = [l for l in ex_rs if "TIME_LIMIT" in l]
+ok("3-Regime paper day: time-limit exits only match the entry-time schedule (15 / 5 min); 09:3x entries hold until take-profit",
+   ex_rs and all("TIME_LIMIT_15MIN" in l or "TIME_LIMIT_5MIN" in l for l in _tl)
+   and all(("hold until take-profit" in l) == (l[:5] < "10:00") for l in _ent_rs)
+   and all("after 5 min" in l for l in _ent_rs if "11:02" <= l[:5] <= "12:00")
+   and all("after 15 min" in l for l in _ent_rs if "10:00" <= l[:5] < "11:02"), (_ent_rs[:4], ex_rs[:4]))
 
 # working climax order: bid never reaches the limit -> closes at the midpoint after 60 s
 said2 = []
@@ -752,6 +758,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 128
+TOTAL = 129
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

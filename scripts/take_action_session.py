@@ -77,6 +77,16 @@ OPTION_BUY_WINDOWS = ((dtime(9, 33), dtime(12, 1)), (dtime(15, 31), dtime(15, 57
 ABANDON = dtime(15, 57)     # options 0DTE safety close: sells start 15:57 so all is out by 15:58
 ZERO_DTE_BUY_END = dtime(15, 28)   # user's rule: a contract expiring TODAY is never bought from 15:28 on
 R3_EXTENSION_S = 120   # 3-Regime (user's rule): once the locked take-profit is reached, hold 2 min for extension
+# 3-Regime time limits by ENTRY time (user's rule, theta decay): 10:00-11:01 -> 15 min, 11:02-12:00 -> 5 min;
+# other entries (09:33-09:59, afternoon) have no time limit: held until take-profit, 30% stop or 15:57
+R3_HOLD_SCHEDULE = ((dtime(10, 0), None), (dtime(11, 2), 15 * 60), (dtime(12, 1), 5 * 60))
+
+
+def r3_max_hold(entry_at: datetime) -> int | None:
+    for end, secs in R3_HOLD_SCHEDULE:
+        if entry_at.time() < end:
+            return secs
+    return None
                                    # (the 15:31-15:56 window is for later expiries only; stock unaffected)
 STOP_LOSS_PCT = 0.30        # exit when the option's bid falls 30% below the entry price (user's rule)
 STRIKE_OFFSET = 5.0         # calls: strike nearest spot + $5, puts: spot - $5 (user's rule) ...
@@ -650,10 +660,15 @@ def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datet
     r3 = bool(row.get("r3"))   # 3-Regime (user's rule): no time limit, hold until the take-profit
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
              "entry_spot": spot, "entry_at": now, "entry_fill": opt["mid"],
-             "entry_limit": opt["mid"], "tp": tp, "max_hold": None if r3 else max_hold_seconds(now),
+             "entry_limit": opt["mid"], "tp": tp, "max_hold": r3_max_hold(now) if r3 else max_hold_seconds(now),
              "state": "HOLDING", "fails": 0, "qty": qty}
-    exit_txt = (f"hold until take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or the 15:57 close"
-                if r3 else f"exit at Parabolic Climax {tp:.2f} or after {trade['max_hold'] // 60} min")
+    if r3 and trade["max_hold"] is None:
+        exit_txt = f"hold until take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or the 15:57 close"
+    elif r3:
+        exit_txt = (f"take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or after "
+                    f"{trade['max_hold'] // 60} min")
+    else:
+        exit_txt = f"exit at Parabolic Climax {tp:.2f} or after {trade['max_hold'] // 60} min"
     say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {qty} {contract} at midpoint {opt['mid']:.2f} "
         f"(bid {opt['bid']:.2f} / ask {opt['ask']:.2f}) | {exit_txt} | cost ${opt['mid'] * 100 * qty:,.2f} | assumes the midpoint fills; "
         f"live mode would ask for your confirmation first",

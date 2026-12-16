@@ -45,7 +45,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `128/128 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `129/129 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -239,9 +239,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   (user went back to this version). Session: `regime_reading` every poll into `st["regime3"]` (report
   shows it under the Algorithmic Action, `regime_html`, `.r3`); with `--paper --take-action --engine
   regime` (`broker.engine`), `regime_signal` turns ACTIVE CALL / PUT into BUY_CALL / BUY_PUT with the
-  3-Regime TP; buy windows, 0DTE cutoff, 30% stop and the 5-min action hold are unchanged. NO TIME LIMIT
-  (user's rule, options): `regime_signal` marks the row `r3`, `_sim_enter` sets `max_hold` None, so a
-  regime trade is held until its take-profit (+2-min extension), the 30% stop or the 15:57 close.
+  3-Regime TP; buy windows, 0DTE cutoff, 30% stop and the 5-min action hold are unchanged. TIME LIMITS by
+  ENTRY time (user's rule, theta decay; `R3_HOLD_SCHEDULE` / `r3_max_hold`; `regime_signal` marks the
+  row `r3`): 10:00-11:01 -> 15 min, 11:02-12:00 -> 5 min; 09:33-09:59 and afternoon entries have none
+  (held until take-profit +2-min extension, 30% stop or the 15:57 close).
   TAKE-PROFIT LOCK + 2-MIN EXTENSION (user's rule, `regime_track` / `regime_extension`, `R3_EXTENSION_S`):
   the climax at the moment a direction triggers (ACTIVE) is locked in `st["r3lock"]` and kept until
   price reaches it (later readings don't move it; only the other direction triggering replaces an
@@ -260,6 +261,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   option history): 273 trades, 30% stop 81%, TP 16% (median +89%), close 3%; 17% winners, avg -9% of
   premium. Same model with the 15-min limit: 512 trades, 43% winners, avg ~0%. Stock price alone
   (no stop): TP reached 25% of the time (median 60 min), 78% went >= 0.5% against first.
+  Current schedule (same estimate): 454 trades, 37% winners, avg -2% of premium; by entry time
+  09:33-09:59 17% winners / -8% (no limit, stop hit 92 of 112), 10:00-11:01 43% / +0.7%, 11:02-12:00 46% / -1.2%.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per
