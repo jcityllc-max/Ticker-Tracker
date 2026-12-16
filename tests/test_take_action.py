@@ -359,6 +359,28 @@ ok("3-Regime early tiers: below break even no floor yet; only trades bought 09:3
    and _tp([1.0] * 5 + [1.35, 1.0], entry_t=at(10, 5))[0] is None
    and tas.r3_early_tier({"entry_at": at(9, 40), "entry_fill": 1.0}, 0.5, at(9, 55)) is None)
 
+# STOCK profit tiers: take-profit = 100%; floors at break even / 30 / 50 / 75 / 90% of the way there
+def _st(prices, entry_t=at(9, 40), start=at(9, 48), tiers=True):
+    p = {"tiers": tiers, "entry_at": entry_t, "entry_fill": 100.0, "tp": 110.0}
+    for i, px in enumerate(prices):
+        r = tas.stock_tier(p, px, start + timedelta(minutes=i))
+        if r:
+            return r, start + timedelta(minutes=i)
+    return None, p.get("tier")
+ok("stock tiers: from 09:50 for shares bought before 10:00; floor = highest tier of the way to the take-profit",
+   _st([109.5, 101.0])[0] is None                                       # 09:48-09:49: not yet
+   and _st([100, 100, 107.8, 107.4])[0] == "TIER_75PCT_OF_TP"           # 78% reached, back under 75%
+   and _st([100, 100, 103.2, 102.9])[0] == "TIER_30PCT_OF_TP"
+   and _st([100, 100, 100.5, 99.9])[0] == "TIER_BREAK_EVEN"
+   and _st([100, 100, 105.5, 105.1])[0] is None)                        # still above the 50% floor
+ok("stock tiers: 15:30-15:57 for any shares held; not 10:00-15:29 for later buys; paper only (live has no flag)",
+   _st([104.0, 102.5], entry_t=at(13, 0), start=at(15, 30))[0] == "TIER_30PCT_OF_TP"
+   and _st([104.0, 102.5], entry_t=at(13, 0), start=at(14, 0))[0] is None
+   and _st([100, 100, 104.0, 102.5], tiers=False)[0] is None
+   and tas.stock_exit_reason({"tiers": True, "entry_at": at(9, 40), "entry_fill": 100.0, "tp": 110.0, "tier": 0.5,
+                              "stop": 95.0, "stop_pct": 0.05, "close_at": None, "min_hold": 0, "max_hold": 1800},
+                             104.0, at(9, 55)) == "TIER_50PCT_OF_TP")
+
 try:
     tas.run_take_action(["TSLA"], live=True, engine="regime"); live_r = False
 except ValueError:
@@ -779,6 +801,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 131
+TOTAL = 133
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

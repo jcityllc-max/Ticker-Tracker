@@ -45,7 +45,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `131/131 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `133/133 passed` and
 `31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -167,6 +167,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   price falls `STOCK_STOP_LOSS_PCT` = 5% below entry, at any time (`--stock-stop-loss-pct`);
   options keep 30% on the option bid. Sells start at the bid and step down.
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
+  STOCK PROFIT TIERS (user's rule; PAPER stock only, `pos["tiers"]` set by StockPaperBroker, live stock
+  unchanged until approved; `stock_tier`, `STOCK_TIER_WINDOWS`, checked in `stock_exit_reason` after the
+  stop): the take-profit counts as 100%; floors at break even / 30 / 50 / 75 / 90% of the way from the buy
+  price to the take-profit (ratchet, `R3_TIERS`); share price falling back under the highest floor -> sell
+  at the bid (`TIER_<n>PCT_OF_TP` / `TIER_BREAK_EVEN`). Active from 09:50 for shares bought 09:33-09:59 and
+  15:30-15:57 for any shares held. Backtest (3-Regime call signals, Sep 21 - Dec 15, share prices): all
+  trades avg +0.019% -> +0.072% per trade; bought 09:33-09:59 -0.026% -> +0.321% (49 tier exits, many at
+  break even, so winners 46% -> 33%).
 - Displayed report (user's request): `scripts/take_action_report.py` renders the user's three
   sections (Take Action summary, 0DTE scalp matrix, active triggers) as HTML with a 5-min
   `meta refresh`; written atomically. Table headers are sticky (each freezes while its table is on screen; user's request). Each ticker shows its setup / lock status (locked trigger +

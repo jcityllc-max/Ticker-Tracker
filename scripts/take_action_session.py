@@ -171,12 +171,40 @@ def stock_hold(entry_at: datetime) -> dict:
     return {"min_hold": None, "max_hold": None, "close_at": STOCK_CLOSE}
 
 
+# STOCK profit tiers (user's rule; paper stock only until approved for live, `pos["tiers"]`): the take-profit
+# counts as 100%; floors at break even, 30, 50, 75, 90% of the way from the buy price to the take-profit.
+# Active from 09:50 for shares bought 09:33-09:59, and 15:30-15:57 for any shares still held.
+STOCK_TIER_WINDOWS = ((dtime(9, 50), dtime(10, 0)), (dtime(15, 30), dtime(15, 57)))
+
+
+def stock_tier(pos: dict, spot: float, now: datetime) -> str | None:
+    """Ratchet: each tier reached becomes the floor; price falling back under the highest floor
+    -> sell (reason). Below break even no floor yet (the 5% stop still applies)."""
+    if not pos.get("tiers") or pos["tp"] <= pos["entry_fill"]:
+        return None
+    t = now.time()
+    early = pos["entry_at"].time() < dtime(10, 0) and t >= STOCK_TIER_WINDOWS[0][0]
+    late = STOCK_TIER_WINDOWS[1][0] <= t < STOCK_TIER_WINDOWS[1][1]
+    if not (early or late):
+        return None
+    frac = (spot - pos["entry_fill"]) / (pos["tp"] - pos["entry_fill"])
+    top = next((x for x in R3_TIERS if frac >= x), None)
+    if top is not None and (pos.get("tier") is None or top > pos["tier"]):
+        pos["tier"] = top
+    if pos.get("tier") is not None and frac < pos["tier"]:
+        return f"TIER_{int(round(pos['tier'] * 100))}PCT_OF_TP" if pos["tier"] else "TIER_BREAK_EVEN"
+    return None
+
+
 def stock_exit_reason(pos: dict, spot: float, now: datetime) -> str | None:
     held = (now - pos["entry_at"]).total_seconds()
     if now.time() >= STOCK_CLOSE:
         return "CLOSE_3:57"
     if pos.get("stop") and spot <= pos["stop"]:
         return f"STOP_LOSS_{int(round(pos['stop_pct'] * 100))}PCT"
+    tier = stock_tier(pos, spot, now)
+    if tier:
+        return tier
     if pos["close_at"]:  # entered after 15:30: only the 15:57 sale
         return None
     if spot >= pos["tp"] and held >= pos["min_hold"]:
@@ -1110,10 +1138,12 @@ class StockPaperBroker(PaperBroker):
         stop = round(q["ask"] * (1 - pct), 2)
         trade = {"ticker": sym, "action": sig, "side": "call", "kind": "stock", "contract": f"{self.qty} sh {sym}",
                  "entry_spot": spot, "entry_at": now, "entry_fill": q["ask"], "entry_limit": q["ask"], "tp": tp,
-                 "state": "HOLDING", "fails": 0, "qty": self.qty, "stop": stop, "stop_pct": pct, **h}
+                 "state": "HOLDING", "fails": 0, "qty": self.qty, "stop": stop, "stop_pct": pct, **h,
+                 "tiers": True}   # profit tiers: paper stock only until approved for live
         self.say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {self.qty} share(s) at ask {q['ask']:.2f} "
-                 f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%) | "
-                 f"cost ${q['ask'] * self.qty:,.2f}",
+                 f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%); "
+                 f"profit tiers (break even / 30-90% of the way to the take-profit) from 09:50 if bought before 10:00 "
+                 f"and 15:30-15:57 | cost ${q['ask'] * self.qty:,.2f}",
                  bid=q["bid"], ask=q["ask"], tp=tp)
         self.trades.append(trade)
         _on_entered(st, trade, sig, "call", now)
