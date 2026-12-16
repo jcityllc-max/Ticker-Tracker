@@ -505,6 +505,11 @@ ext_rs = [l for l in lines_rs if "CLIMAX_2MIN_EXTENSION" in l or "CLIMAX_TP_FLOO
 ok("3-Regime paper day: take-profit reached -> 2-minute hold -> sold by the extension rule, NO orders",
    calls_rs == [] and hold_rs and ext_rs and "PARABOLIC_CLIMAX_TP " not in " ".join(ev(lines_rs, "EXIT (SIM)")),
    (hold_rs[:1], ext_rs[:1], ev(lines_rs, "EXIT (SIM)")[:3]))
+ex_rs = ev(lines_rs, "EXIT (SIM)")
+ok("3-Regime: no time limit - every trade held until take-profit (+2 min), the 30% stop or the 15:57 close",
+   ex_rs and not any("TIME_LIMIT" in l for l in ex_rs + ev(lines_r, "EXIT (SIM)"))
+   and all(any(k in l for k in ("CLIMAX_2MIN_EXTENSION", "CLIMAX_TP_FLOOR", "STOP_LOSS", "SAFETY_CLOSE", "SESSION_END"))
+           for l in ex_rs) and all("hold until take-profit" in l for l in ev(lines_rs, "ENTRY (SIM)")), ex_rs[:4])
 
 # working climax order: bid never reaches the limit -> closes at the midpoint after 60 s
 said2 = []
@@ -747,6 +752,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 127
+TOTAL = 128
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

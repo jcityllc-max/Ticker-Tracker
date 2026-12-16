@@ -647,13 +647,15 @@ def _sim_enter(sym: str, side: str, sig: str, row: dict, spot: float, now: datet
         return None
     tp = row["call_tp"] if side == "call" else row["put_tp"]
     contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
+    r3 = bool(row.get("r3"))   # 3-Regime (user's rule): no time limit, hold until the take-profit
     trade = {"ticker": sym, "action": sig, "side": side, "opt": opt, "contract": contract,
              "entry_spot": spot, "entry_at": now, "entry_fill": opt["mid"],
-             "entry_limit": opt["mid"], "tp": tp, "max_hold": max_hold_seconds(now),
+             "entry_limit": opt["mid"], "tp": tp, "max_hold": None if r3 else max_hold_seconds(now),
              "state": "HOLDING", "fails": 0, "qty": qty}
+    exit_txt = (f"hold until take-profit {tp:.2f} (+2-min extension), {int(STOP_LOSS_PCT * 100)}% stop or the 15:57 close"
+                if r3 else f"exit at Parabolic Climax {tp:.2f} or after {trade['max_hold'] // 60} min")
     say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {qty} {contract} at midpoint {opt['mid']:.2f} "
-        f"(bid {opt['bid']:.2f} / ask {opt['ask']:.2f}) | exit at Parabolic Climax {tp:.2f} or after "
-        f"{trade['max_hold'] // 60} min | cost ${opt['mid'] * 100 * qty:,.2f} | assumes the midpoint fills; "
+        f"(bid {opt['bid']:.2f} / ask {opt['ask']:.2f}) | {exit_txt} | cost ${opt['mid'] * 100 * qty:,.2f} | assumes the midpoint fills; "
         f"live mode would ask for your confirmation first",
         contract=contract, bid=opt["bid"], ask=opt["ask"], mid=opt["mid"], tp=tp)
     return trade
@@ -787,7 +789,7 @@ def regime_signal(r: dict | None, row: dict, lock: dict | None = None) -> tuple[
         r = dict(r, **{f"{lock['side']}_tp": lock["tp"]})
     md = (f"🟢 **3-Regime ACTIVE CALL** *(> ${r['call_trigger']:.2f})*<br>↳ *Take Profit @ **${r['call_tp']:.2f}***"
           if call else f"🔴 **3-Regime ACTIVE PUT** *(< ${r['put_trigger']:.2f})*<br>↳ *Take Profit @ **${r['put_tp']:.2f}***")
-    return ("BUY_CALL" if call else "BUY_PUT"), dict(row, call_tp=r["call_tp"], put_tp=r["put_tp"], action_md=md)
+    return ("BUY_CALL" if call else "BUY_PUT"), dict(row, call_tp=r["call_tp"], put_tp=r["put_tp"], action_md=md, r3=True)
 
 
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
@@ -887,7 +889,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
             reason = f"STOP_LOSS_{int(round(stop_pct * 100))}PCT"
             say(sym, "STOP LOSS", f"option bid {bid:.2f} <= {stop_bid:.2f} ({int(round(stop_pct * 100))}% below entry "
                 f"{pos['entry_fill']:.2f})")
-        elif (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
+        elif pos["max_hold"] is not None and (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
             reason = f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
         elif now.time() >= ABANDON:
             reason = "SAFETY_CLOSE_3:57"
@@ -895,7 +897,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
             pos["exit_fast_noted"] = True
             held = int((now - pos["entry_at"]).total_seconds())
             say(sym, "HOLDING", f"Exit Fast signal at {held // 60}:{held % 60:02d} noted; still holding for "
-                f"Parabolic Climax {pos['tp']:.2f} or {pos['max_hold'] // 60}-min limit")
+                f"Parabolic Climax {pos['tp']:.2f}" + (f" or {pos['max_hold'] // 60}-min limit" if pos["max_hold"] else ""))
         if reason:
             broker.exit(sym, st, pos, reason, spot, now)
             if st["position"] or st.get("pending"):
