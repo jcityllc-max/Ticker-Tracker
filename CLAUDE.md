@@ -73,7 +73,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   unattended start (user's choice): `--auto-start` (only with `--live --take-action`) skips the typed
   prompt ONLY when the user's own `.env` has `LIVE_AUTO_START=yes`, and first sends a phone message
   "Live session auto-started" (if it cannot reach the phone, nothing starts). Used by
-  `start_live_stock.bat` from Windows Task Scheduler (weekdays 9:10). Per-trade phone approval is
+  `start_live_stock.bat` from Windows Task Scheduler (weekdays 9:25). The user set the tasks to "Run
+  whether user is logged on or not" (no window; Dec 17 2026), so the report task cannot open a browser: the user opens
+  logs/report.html. Per-trade phone approval is
   unchanged. Claude must never answer the LIVE prompt, set `LIVE_AUTO_START` or the NTFY variables,
   create the scheduled task, or tap/post approvals on the user's behalf.
 - The technical-signal engine (`--watch`) is **paper only**: refused without `--paper`. Do not
