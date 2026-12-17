@@ -1524,13 +1524,23 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         say("-", "STOCK", f"STOCK mode: buys {qty} share(s) on call signals only (put signals are commentary) | exits "
             f"by entry time: 09:30-10:00 Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold "
             f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | stop loss when the share "
-            f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)")
+            f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)"
+            + ("" if live else " | profit floors at 10/30/50/75/90% of the way to the take-profit: from 09:50 for "
+               "shares bought 09:33-09:59, and 15:30-15:57 for any shares held"))
+    if engine == "regime" and not stock:
+        exits = (f"exits (3-Regime): take-profit locked at the trigger, then held 2 min more (floor = take-profit value); "
+                 f"time limit by entry: 10:00-11:01 15 min, 11:02-12:00 5 min, none 09:33-09:59 (from 09:50 profit "
+                 f"floors at break even/30/50/75/90% of the option) or afternoon; stop loss when the option bid is "
+                 f"{int(round(stop_loss_pct * 100))}% below entry; all sold by 15:58")
+    elif stock:
+        exits = "exits: see STOCK above"
+    else:
+        exits = (f"exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min (12:00-15:30), 2 min (15:31+); "
+                 f"stop loss when the option bid is {int(round(stop_loss_pct * 100))}% below entry; Exit Fast is commentary only")
     say("-", "RULES", f"trigger locks on a 5-min candle close with the setup intact (Parabolic Climax stated then and tracked; "
         f"invalidated by a reversal candle: close past VWAP, DMX past {REVERSAL_DMX}) | entry action held "
         f"{ACTION_HOLD_S // 60}:00 | buys {window_text(stock)}, never {ANCHOR_BLOCK[0]:%H:%M}-"
-        f"{ANCHOR_BLOCK[1]:%H:%M} | exits: Parabolic Climax, else after 15 min (entry before 12:00), 5 min "
-        f"(12:00-15:30), 2 min (15:31+); stop loss when the option bid is {int(round(stop_loss_pct * 100))}% "
-        f"below entry; Exit Fast is commentary only")
+        f"{ANCHOR_BLOCK[1]:%H:%M} | {exits}")
     broker.stop_loss_pct = stop_loss_pct
     broker.stock_stop_pct = stock_stop_loss_pct
     ex.ensure_login()
