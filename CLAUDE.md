@@ -200,7 +200,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a
   day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
   high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
-  5-min candles + spot) and the SMA level then; each SMA in its own small cell, stacked top to bottom (`.smat`, user's
+  5-min candles + spot) and the SMA level then; each SMA in its own small cell, stacked top to bottom (`.smat`, 11.5pt - user asked 45% bigger; user's
   request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and

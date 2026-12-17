@@ -631,8 +631,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .zones{min-width:260px}
 .th{color:#1a5d2b}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
-.smat{border-collapse:collapse;margin-top:3pt;width:auto}
-.smat td{border:1px solid #ccc !important;padding:1pt 3pt;font-size:8pt;line-height:1.15;white-space:nowrap;vertical-align:top;text-align:left}
+.smat{border-collapse:collapse;margin-top:4pt;width:auto}
+.smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
