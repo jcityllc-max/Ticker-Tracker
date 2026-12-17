@@ -441,33 +441,22 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
                          f"({_lk(t)})<br>↳ Parabolic Climax <b>{_money(t['climax'])}</b> (tracking) · "
                          f"<small>{_e(state)}</small>")
         return "<br>".join(parts), live[-1]["side"], True
+    # VALID OR NOTHING (user's rule): ended locks are not shown. A reversal is stated only while it is fresh
+    # (until the next candle closes, REVERSAL_SHOW_S); after that it is plain Wait.
     tracked = st.get("tracked") or []
     last = tracked[-1] if tracked else None
-    if last and last["status"] == "INVALIDATED":
+    if (last and last["status"] == "INVALIDATED" and last.get("status_at")
+            and (now - last["status_at"]).total_seconds() < REVERSAL_SHOW_S):
         frm = last["side"].capitalize()
         to = "Put" if frm == "Call" else "Call"
-        return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>↳ {frm.lower()} lock "
-                f"{_money(last['price'])} invalidated<br>⏸️ <b>Wait</b>: {to.lower()} direction not validated; its "
-                f"Parabolic Climax is stated once a {to.lower()} trigger locks", "exit", True)
+        return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>⏸️ <b>Wait</b>: "
+                f"{to.lower()} direction not validated yet", "exit", True)
     lean = "Call" if spot >= row["vwap"] else "Put"
     # user's request: short; the projected triggers are already in the Trigger column (climax in section 2)
-    if last and last["status"] == "CLIMAX":
-        return (f"✅ <b>{last['side'].capitalize()} climax {_money(last['climax'])} reached</b> "
-                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> · leaning {lean}{_last_lock(last)}", "wait", False)
-    return (f"⏸️ <b>Wait</b> · leaning {lean} ({'above' if lean == 'Call' else 'below'} VWAP){_last_lock(last)}",
-            "wait", False)
+    return f"⏸️ <b>Wait</b> · leaning {lean} ({'above' if lean == 'Call' else 'below'} VWAP)", "wait", False
 
 
-def _last_lock(t: dict | None) -> str:
-    """The day's most recent lock, kept on screen after it ended (user's request)."""
-    if not t:
-        return ""
-    up = t["side"] == "call"
-    when = f" {t['status_at']:%H:%M}" if t.get("status_at") else ""
-    return (f"<br><small>Last lock today: {t['side'].capitalize()} {'&gt;' if up else '&lt;'} {_money(t['price'])} "
-            f"({_lk(t)}) → Parabolic Climax {_money(t['climax'])} · "
-            f"{_e(STATUS_TXT.get(t['status'], t['status']))}{when}"
-            f"{' (' + _e(t['note']) + ')' if t.get('note') else ''}</small>")
+REVERSAL_SHOW_S = 300
 
 
 def _climax(row: dict, st: dict, side: str) -> str:
@@ -562,32 +551,35 @@ def _section2(tickers, states, now, hold_text, holds=None) -> str:
 
 def _lk(t: dict) -> str:
     """When / how a lock was made: '09:40 candle' (5-min close) or '09:41 1-min momentum'."""
-    return f"{t['candle']:%H:%M} {t.get('how') or 'candle'}"
+    v = t.get("valid_at")
+    return f"{t['candle']:%H:%M} {t.get('how') or 'candle'}" + (f", still valid {v:%H:%M}" if v else "")
 
 
 STATUS_TXT = {"ACTIVE": "Locked, waiting for the trigger", "CROSSED": "Trigger crossed",
               "CLIMAX": "Parabolic Climax reached", "INVALIDATED": "Invalidated (reversal)",
-              "CLEARED": "Cleared", "KILLED": "Killed: DMX and ADX shrinking"}
+              "CLEARED": "Cleared", "KILLED": "Killed: DMX and ADX shrinking",
+              "EXPIRED": "Ended: setup no longer valid"}
 
 
 def _tracking(tickers, states) -> str:
+    """Only locks that are valid now (user's rule: valid or nothing; ended locks are not listed)."""
     rows = []
     for sym in tickers:
         st = states.get(sym) or {}
         spot = (st.get("row") or {}).get("live_spot")
         for t in st.get("tracked", []):
+            if t["status"] not in ("ACTIVE", "CROSSED"):
+                continue
             side, up = t["side"], t["side"] == "call"
             when = f" {t['status_at']:%H:%M}" if t.get("status_at") and t["status"] != "ACTIVE" else ""
             best = round((t["best"] - t["spot"]) * (1 if up else -1), 2) + 0.0
-            live = t["status"] in ("ACTIVE", "CROSSED")
             rows.append(
                 f"<tr class='{side}'><td><b>{_e(sym)}</b></td><td>{side.upper()}</td><td>{_lk(t)}</td>"
                 f"<td>{_money(t['spot'])}</td><td>{'&gt;' if up else '&lt;'} {_money(t['price'])}</td>"
-                f"<td><b>{_money(t['climax'])}</b></td><td><b>{_e(STATUS_TXT.get(t['status'], t['status']))}{when}</b>"
-                f"{'<br><small>' + _e(t['note']) + '</small>' if t.get('note') else ''}</td>"
-                f"<td>{best:+.2f}</td><td>{_e(_need(spot, t['climax'], side)) if live else '—'}</td></tr>")
+                f"<td><b>{_money(t['climax'])}</b></td><td><b>{_e(STATUS_TXT.get(t['status'], t['status']))}{when}</b></td>"
+                f"<td>{best:+.2f}</td><td>{_e(_need(spot, t['climax'], side))}</td></tr>")
     if not rows:
-        return "<p class='muted'>No trigger has locked today yet.</p>"
+        return "<p class='muted'>No valid trigger lock right now.</p>"
     head = ("Ticker", "Side", "Locked on", "Spot at lock", "Locked trigger", "Parabolic Climax (stated at lock)",
             "Status", "Best move since lock", "Climax distance now")
     return ("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>")
@@ -672,13 +664,14 @@ does not say whether a trade was a buy or a sell: "net delta traded" is the shar
 contracts were bought. vol/OI above 1 = mostly new positions opened today. Walls = strike with the most open interest +
 volume above (calls) / below (puts) spot. Flow lean needs the last-15-min put/call ratio, premium and net delta to
 agree. Information only: never used for signals.</p>
-<h2>Tracked setups today (trigger lock → Parabolic Climax)</h2>
+<h2>Valid trigger locks now (trigger lock → Parabolic Climax)</h2>
 {_tracking(tickers, states)}
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
 DMX ±50, ADX expanding), or on 1-minute momentum (paper / report: D+ over D- for calls, D- over D+ for puts, held 3
 straight minutes with the gap widening faster each minute, puts 1.5x as fast; ADX 25+ and rising; DMX ±35+ and
 growing; volume 1.25x+ and expanding). Its Parabolic Climax is stated then and tracked. DMX and ADX both shrinking
-for 2 straight minutes kills a lock (back to Wait). A candle closing back across VWAP with DMX
+for 2 straight minutes kills a lock (back to Wait). Valid or nothing: every completed 5-minute candle re-checks a lock's setup; still intact = kept
+("still valid HH:MM"), otherwise it ends and is no longer shown. A candle closing back across VWAP with DMX
 past ∓35 (the engine's reversal test) invalidates it. Projected high / low = spot ± the engine's
 ATR band for the current anchor. Corporate driver = Robinhood earnings date and latest headlines (refreshed every 15 min); macro = major US
 releases from FRED (once a day; usual release times ET). Information only, never used for signals. Imbalance needs a

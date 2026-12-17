@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `141/141 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `143/143 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -121,9 +121,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   VWAP with DMX at/past -35 / +35 and volume not regressing (`REVERSAL_DMX`, the engine's own
   reversal test). `track_locks` follows every lock in `st["tracked"]`: ACTIVE -> CROSSED (trigger
   crossed) -> CLIMAX (lock released; nothing is bought at the climax) / INVALIDATED. Locks also
-  clear when they fire. Locks are KEPT through the 11:00 / 15:30 anchor flips (user's rule: they
-  end only on a reversal, at the climax, or on entry); a Wait cell shows the day's last lock and
-  its outcome (`_last_lock`). 1-MINUTE MOMENTUM + KILL (user's rules; report + paper only via
+  clear when they fire. Locks are KEPT through the 11:00 / 15:30 anchor flips. VALID OR NOTHING (user's rule,
+  Dec 17 2026; `_still_valid` in `update_locks`): every completed 5-min candle re-checks each live lock's setup
+  (candle lock: right side of VWAP, DMX +/-50, ADX expanding; 1-min momentum lock: DMX +/-35) - intact -> kept,
+  trigger stays frozen, `valid_at` refreshed ("still valid HH:MM"); not intact -> EXPIRED -> Wait; the other side
+  locks on the same candle if its setup is intact (switch). Ended locks are NOT shown anywhere (no "last lock",
+  the tracking table lists only valid locks); a reversal is stated only until the next candle (`REVERSAL_SHOW_S`). 1-MINUTE MOMENTUM + KILL (user's rules; report + paper only via
   `broker.momentum`, LiveBroker keeps the 5-min lock until the user approves): once a minute
   `momentum_step` re-reads ADX / D+ / D- / DMX / volume pace on the 5-min candles INCLUDING the one
   forming (`minute_reading`; Robinhood has no 1-min candles; `fetch_intraday(..., forming)`). Lock
@@ -182,8 +185,8 @@ days and take several minutes; run them in the background. Add a test to the fak
 - Displayed report (user's request): `scripts/take_action_report.py` renders the user's three
   sections (Take Action summary, 0DTE scalp matrix, active triggers) as HTML with a 5-min
   `meta refresh`; written atomically. Table headers are sticky (each freezes while its table is on screen; user's request). Each ticker shows its setup / lock status (locked trigger +
-  stated Parabolic Climax + distance, setup forming, or what is missing) and a "Tracked setups
-  today" table lists every lock with its status. Algorithmic Action column (user's rules,
+  stated Parabolic Climax + distance, setup forming, or what is missing) and a "Valid trigger locks now"
+  table lists only locks that are valid now. Algorithmic Action column (user's rules,
   `action_view`): engine Buy -> trigger + climax stated at lock; engine Reversal -> stated with NO
   climax until the new direction locks; a live lock -> "trigger locked" + its climax instead of
   Wait; an invalidated lock -> "Reversal Detected (Call -> Put)" + Wait, no climax; Wait only when

@@ -537,6 +537,16 @@ def _setup(side: str, price: float, vwap: float, dmx: dict) -> bool:
     return price < vwap and dmx["dmx_score"] <= -50 and bool(dmx["adx_expanding"])
 
 
+def _still_valid(t: dict, close: float, vwap: float, dmx: dict) -> bool:
+    """A live lock's setup still intact on a completed candle (valid-or-nothing rule). A 1-minute momentum
+    lock is held to its own lower DMX level (+/-35) instead of the candle lock's +/-50."""
+    if t.get("how") == "1-min momentum":
+        up = t["side"] == "call"
+        return ((close > vwap and dmx["dmx_score"] >= 35) if up else (close < vwap and dmx["dmx_score"] <= -35)) \
+            and bool(dmx["adx_expanding"])
+    return _setup(t["side"], close, vwap, dmx)
+
+
 def _reversed(side: str, close: float, vwap: float, dmx: dict) -> bool:
     """Technical reversal against a lock (the engine's own Reversal test): the candle closes on the
     other side of VWAP with DMX at or past -35 (call) / +35 (put) and volume not regressing."""
@@ -567,6 +577,22 @@ def update_locks(st: dict, now: datetime, spot: float, bar: dict, vwap: float, d
             if st[f"{t['side']}_lock"] is t:
                 st[f"{t['side']}_lock"] = None
             say(sym, "INVALIDATED", f"{t['side'].upper()} lock {t['price']:.2f} / climax {t['climax']:.2f}: {t['note']}")
+    # VALID OR NOTHING (user's rule, Dec 17 2026): every completed candle re-checks each live lock's setup
+    # (right side of VWAP, DMX +/-50, ADX expanding). Still intact -> the lock stays and its "valid as of" time
+    # is refreshed (the trigger price stays frozen so it can still be crossed). Not intact -> the lock ends
+    # (EXPIRED -> Wait); if the other side's setup is intact on this candle it locks below (switch).
+    for t in st["tracked"]:
+        if t["status"] not in ("ACTIVE", "CROSSED") or t["candle"] >= candle:
+            continue
+        if _still_valid(t, close, vwap, dmx):
+            t["valid_at"] = candle
+            continue
+        t.update(status="EXPIRED", status_at=now,
+                 note=f"setup no longer valid on the {candle:%H:%M} candle (close {close:.2f} vs VWAP {vwap:.2f}, "
+                      f"DMX {dmx['dmx_score']:+d}, ADX {'expanding' if dmx['adx_expanding'] else 'not expanding'})")
+        if st[f"{t['side']}_lock"] is t:
+            st[f"{t['side']}_lock"] = None
+        say(sym, "EXPIRED", f"{t['side'].upper()} lock {t['price']:.2f} ended: {t['note']}")
     for side in ("call", "put"):
         if st[f"{side}_lock"] or not _setup(side, close, vwap, dmx):
             continue

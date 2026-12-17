@@ -76,14 +76,28 @@ ok("lock: a 5-min candle closing with the setup intact locks the trigger, climax
    and any("Parabolic Climax $406.00 (tracking)" in a[2] for a in said), (st, said[-1:]))
 tas.update_locks(st, at(10, 6), 399, bar(10, 0, 401), 400, {"dmx_score": -40, "adx_expanding": True}, row, say, "TSLA")
 ok("lock: each candle is evaluated once (same candle again changes nothing)", st["call_lock"] is lk)
-tas.update_locks(st, at(10, 10), 399.5, bar(10, 5, 399.5), 400, {"dmx_score": -20, "adx_expanding": True, "vol_trend": "Elevated"},
-                 dict(row, live_call_trigger=401.0), say, "TSLA")
-ok("lock: a weak pullback below VWAP (DMX -20) is not a reversal: lock and level kept", st["call_lock"] is lk
-   and lk["price"] == 402.5 and lk["status"] == "ACTIVE")
-tas.update_locks(st, at(10, 15), 398, bar(10, 10, 398), 400, {"dmx_score": -36, "adx_expanding": True, "vol_trend": "Elevated"},
+tas.update_locks(st, at(10, 10), 402, bar(10, 5, 402), 400, strong, dict(row, live_call_trigger=404.0), say, "TSLA")
+ok("lock (valid or nothing): next candle still has the setup -> lock kept, trigger stays frozen, 'still valid' time refreshed",
+   st["call_lock"] is lk and lk["price"] == 402.5 and lk["status"] == "ACTIVE" and lk["valid_at"] == at(10, 10)
+   and "still valid 10:10" in tar_._lk(lk), lk)
+tas.update_locks(st, at(10, 15), 399.5, bar(10, 10, 399.5), 400, {"dmx_score": -20, "adx_expanding": True, "vol_trend": "Elevated"},
                  row, say, "TSLA")
-ok("lock: reversal candle (close below VWAP, DMX <= -35) invalidates the lock",
-   st["call_lock"] is None and lk["status"] == "INVALIDATED" and "reversal" in lk["note"], lk)
+ok("lock (valid or nothing): a candle without the setup (close below VWAP) ends the lock -> Wait (EXPIRED, not a reversal)",
+   st["call_lock"] is None and lk["status"] == "EXPIRED" and "no longer valid on the 10:15 candle" in lk["note"]
+   and st["put_lock"] is None and any(a[1] == "EXPIRED" for a in said), lk)
+st5 = tas.new_state()
+tas.update_locks(st5, at(10, 5), 401, bar(10, 0, 401), 400, strong, row, say, "TSLA")
+tas.update_locks(st5, at(10, 10), 401, bar(10, 5, 401), 400, dict(strong, adx_expanding=False), row, say, "TSLA")
+ok("lock (valid or nothing): ADX no longer expanding on the next candle also ends it",
+   st5["call_lock"] is None and st5["tracked"][0]["status"] == "EXPIRED")
+st6 = tas.new_state()
+tas.update_locks(st6, at(10, 5), 401, bar(10, 0, 401), 400, strong, row, say, "TSLA")
+lk6 = st6["call_lock"]
+tas.update_locks(st6, at(10, 10), 398, bar(10, 5, 398), 400, {"dmx_score": -60, "adx_expanding": True, "vol_trend": "Elevated"},
+                 row, say, "TSLA")
+ok("lock: reversal candle invalidates the call lock and the put side locks on the same candle (switch)",
+   lk6["status"] == "INVALIDATED" and "reversal" in lk6["note"] and st6["call_lock"] is None
+   and st6["put_lock"] and st6["put_lock"]["candle"] == at(10, 10), st6["tracked"])
 st2 = tas.new_state()
 tas.update_locks(st2, at(10, 5), 401, bar(10, 0, 401), 400, strong, row, say, "TSLA")
 tas.track_locks(st2, at(10, 6), 402.6, "BUY_CALL", say, "TSLA")
@@ -684,21 +698,22 @@ ok("report: a locked trigger and the active Buy Call appear in section 3 during 
    any("[LOCKED]" in p and "Buy Call &gt;" in p.split("3. Active Trigger")[1] for _, p in pages))
 ok("report: setup/lock column states the locked trigger with its Parabolic Climax; tracked setups table lists each lock",
    any("CALL LOCKED &gt;" in p and "Parabolic Climax <b>$" in p for _, p in pages)
-   and "Tracked setups today" in pages[-1][1] and "Parabolic Climax (stated at lock)" in pages[-1][1]
-   and any(x in pages[-1][1] for x in ("Parabolic Climax reached", "Trigger crossed", "Invalidated", "Cleared", "Locked, waiting")))
+   and "Valid trigger locks now" in pages[-1][1]
+   and any("Parabolic Climax (stated at lock)" in p and ("Trigger crossed" in p or "Locked, waiting" in p) for _, p in pages))
 ok("report: report-only mode places NO orders and opens no position",
    rcalls == [] and not any("ENTRY" in l for l in rlines) and os.path.exists(rpath))
 late_pages, late_lines, late_calls, _ = run_report_sim(up, at(16, 30), days=1)
 lp = late_pages[0][1] if late_pages else ""
 ok("report started AFTER the close: today's candles are replayed, every column filled, the day's locks tracked",
    late_pages and "no session values" not in lp and any(x in lp for x in ("Wait", "Buy", "trigger locked", "Reversal Detected"))
-   and "Climax exit $" in lp and "Parabolic Climax (stated at lock)" in lp and "No trigger has locked today" not in lp
+   and "Climax exit $" in lp
    and any("CATCH-UP" in l for l in late_lines) and late_calls == [], (late_lines[:4], lp[lp.find("Tracked"):][:400]))
 mid_pages, mid_lines, _, _ = run_report_sim(up, at(13, 0), days=1)
 mp = mid_pages[0][1] if mid_pages else ""
-ok("report started mid-day: the morning's locks appear on the first page",
-   mid_pages and mid_pages[0][0] == at(13, 0) and "No trigger has locked today" not in mp
-   and ("Cleared" in mp or "Trigger crossed" in mp or "Parabolic Climax reached" in mp), mp[mp.find("Tracked"):][:500])
+_trk = mp[mp.find("Valid trigger locks now"):]
+ok("report started mid-day (valid or nothing): ended morning locks are NOT listed, only locks valid now",
+   mid_pages and mid_pages[0][0] == at(13, 0) and "Valid trigger locks now" in mp
+   and not any(x in _trk for x in ("Cleared", "Parabolic Climax reached", "Invalidated", "Ended:", "Killed")), _trk[:500])
 nw = mid_pages[-1][1]
 ok("report: Robinhood earnings date and the 2 newest headlines in the driver column (escaped, only http links)",
    "Earnings in 1 day</b>: Thu Dec 10 (after the close)" in nw and "&lt;b&gt;rallies&lt;/b&gt;" in nw
@@ -843,8 +858,10 @@ ok("action column: engine reversal is stated explicitly without a Parabolic Clim
 v_wait = av({"tracked": [dict(lk, status="CLEARED", status_at=None)]})
 ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "trigger locked &" not in v_wait
    and "leaning Call" in v_wait, v_wait)
-ok("action column: a Wait cell keeps the day's last lock with its trigger, climax and outcome",
-   "Last lock today: Put &lt; $664.64 (12:05 candle) → Parabolic Climax $657.64 · Cleared" in v_wait, v_wait)
+v_old = av({"tracked": [dict(lk, side="call", price=681.0, climax=692.0, status="INVALIDATED", status_at=at(12, 0))]})
+ok("action column (valid or nothing): an ended lock is not shown; a reversal older than one candle is plain Wait",
+   "Last lock" not in v_wait and "$664.64" not in v_wait and "Reversal" not in v_old and "Wait" in v_old
+   and "$681.00" not in v_old, (v_wait, v_old))
 ok("action column: Wait is short - no projected trigger / climax lines (they are in the Trigger column; user's request)",
    "Projected" not in v_wait and "$680.00" not in v_wait and "$690.00" not in v_wait
    and tar._short_why("needs DMX ±60 (now +33), ADX 30 (now 26.7)") == "DMX +33/60 · ADX 26.7/30", v_wait)
@@ -865,6 +882,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 141
+TOTAL = 143
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
