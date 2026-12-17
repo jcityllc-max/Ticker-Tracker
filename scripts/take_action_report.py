@@ -20,6 +20,7 @@ from datetime import datetime, timedelta
 import take_action_engine as eng
 import options_flow as oflow
 import walls
+import smas
 import skew
 
 REFRESH_S = 300
@@ -58,6 +59,30 @@ def _trig(row: dict, st: dict, side: str) -> str:
     locked = st.get(f"{side}_lock")
     mark = " <b>[LOCKED]</b>" if locked else ""
     return f"{'&gt;' if side == 'call' else '&lt;'} {_money(price)}{mark}"
+
+
+def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -> str:
+    """Under the spot price, one line each (user's request): the session VWAP (accumulated from the
+    9:30 open, updated with every candle) and the 10 / 50 / 200-day SMAs with the date each was last
+    breached (intraday touch-through) and the SMA level that day."""
+    lines = []
+    if row and row.get("vwap") is not None:
+        v = row["vwap"]
+        lines.append(f"VWAP (session, live) <b>{_money(v)}</b> · spot {_pct(spot, v)}")
+    days = st.get("hist_d")
+    if days is None:
+        lines.append("SMAs: loading daily history")
+    else:
+        for x in smas.view(days, spot, now.date(), st.get("bars")):
+            if "missing" in x:
+                lines.append(f"SMA {x['n']}d: n/a (only {x['missing']} days of history)")
+                continue
+            when = ("today" if x["breach_date"] == now.date() else
+                    f"{x['breach_date']:%b %d, %Y}" if x["breach_date"] else "not in 5 yrs of data")
+            at_px = f" @ {_money(x['breach_price'])}" if x["breach_price"] is not None else ""
+            lines.append(f"SMA {x['n']}d <b>{_money(x['sma'])}</b>{' (' + x['side'] + ')' if x['side'] else ''}"
+                         f" · last breached {when}{at_px}")
+    return "".join(f"<div class='sx'>{l}</div>" for l in lines)
 
 
 def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
@@ -468,7 +493,8 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         if not row:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
-            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
+            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})"
+                       f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
             continue
@@ -479,7 +505,8 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         out.append(
             f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
             f"<td>{_money(row['prior_close'])}</td>"
-            f"<td>{_money(row['live_spot'])} ({_pct(row['live_spot'], row['prior_close'])})</td>"
+            f"<td>{_money(row['live_spot'])} ({_pct(row['live_spot'], row['prior_close'])})"
+            f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}</td>"
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · "
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
@@ -497,7 +524,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
 
 
 def _section2(tickers, states, now, hold_text, holds=None) -> str:
-    head = ("Ticker", "Spot", "9:30 AM Session Anchor VWAP", "VWAP Variance vs Spot", "ADX Spot &amp; Directional Status",
+    head = ("Ticker", "Spot", "Session VWAP (accumulated from 9:30, live)", "VWAP Variance vs Spot", "ADX Spot &amp; Directional Status",
             "Setup / Lock Status", "Call Execution Trigger &amp; Climax Exit", "Put Execution Trigger &amp; Climax Exit",
             "Bottom Floor (projected low)", "Ceiling (projected high)", "Target Execution Window")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -593,6 +620,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 .zones{min-width:260px}
 .th{color:#1a5d2b}
+.sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}

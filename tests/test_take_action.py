@@ -727,6 +727,31 @@ ok("hold_now: holding in force by entry time (options take action / 3-Regime / s
    and "profit floors from 09:50" in tas.hold_now(at(9, 40), "options", True)
    and tas.hold_now(at(9, 40), "stock").startswith("stock: Parabolic Climax or 30 min; stop -5%; profit floors"))
 
+# 10 / 50 / 200-day SMAs under the spot price, each with the date it was last breached (intraday touch)
+import smas as sm_
+from datetime import date as _date
+_d0 = _date(2026, 1, 1)
+_days = [{"d": _d0 + timedelta(days=i), "close": 100.0 + i * 0.1, "high": 100.0 + i * 0.1 + 0.2,
+          "low": 100.0 + i * 0.1 - 0.2} for i in range(300)]          # steady uptrend: SMAs far below price
+_days[250].update(low=90.0)                                           # one deep dip touches through the 50 / 200
+_v = sm_.view(_days, 130.0, _date(2026, 12, 17), [])
+_s10 = sum(x["close"] for x in _days[-10:]) / 10
+ok("SMAs: 10/50/200-day averages of completed closes; last breach = last day whose range spans that day's SMA",
+   abs(_v[0]["sma"] - _s10) < 1e-9 and _v[0]["side"] == "above"
+   and _v[1]["breach_date"] == _days[250]["d"] and _v[2]["breach_date"] == _days[250]["d"]
+   and abs(_v[2]["breach_price"] - sum(x["close"] for x in _days[50:250]) / 200) < 1e-9, _v)
+_v2 = sm_.view(_days, _s10, _date(2026, 12, 17), [])
+_short = sm_.view(_days[:30], 100.0, _date(2026, 12, 17), [])
+ok("SMAs: today counts when today's range touches the SMA; too little history -> n/a",
+   _v2[0]["breach_date"] == _date(2026, 12, 17) and _short[1].get("missing") == 30 and _short[2].get("missing") == 30
+   and sm_.parse_daily([{"begins_at": "2026-12-17T00:00:00Z", "high_price": "1", "low_price": "1", "close_price": "1"},
+                        {"begins_at": "2026-12-16T00:00:00Z", "high_price": "2", "low_price": "1", "close_price": "1.5"}],
+                       _date(2026, 12, 17)) == [{"d": _date(2026, 12, 16), "high": 2.0, "low": 1.0, "close": 1.5}])
+ok("report: under the spot price, one line each - live session VWAP, SMA 10d / 50d / 200d with last breach",
+   "VWAP (session, live) <b>$" in nw and "<div class='sx'>SMA 10d <b>$" in nw and "last breached" in nw
+   and "SMA 200d: n/a" in nw and "Session VWAP (accumulated from 9:30, live)" in nw,
+   re.sub(r"<[^>]+>", " | ", nw[nw.find("VWAP (session"):])[:400])
+
 def broken(rh):
     rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
     rh.stocks.get_earnings = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
@@ -826,6 +851,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 136
+TOTAL = 139
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `136/136 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `139/139 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -190,7 +190,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   column; under each Call / Put trigger (section 1 `trigger_hold`, section 2 `_hold_only`) and ONLY when that
   side's trigger is met (engine Buy for that side, a live lock on that side, or a 3-Regime `r3lock` on that
   side not yet done): its Parabolic Climax and the holding period in force now (`hold_now` in the session:
-  options Take Action / 3-Regime / stock; report-only mode shows options | stock). Section 1 has 12 columns. `--report` (`run_report`) is report-only (`ReportBroker`
+  options Take Action / 3-Regime / stock; report-only mode shows options | stock). Section 1 has 12 columns. UNDER THE
+  SPOT PRICE (user's request, `spot_extras`, `.sx`, one line each): the session VWAP (accumulated from the 9:30
+  open, live - the user asked for this; section 2's header now says so) and the 10 / 50 / 200-DAY SMAs
+  (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a
+  day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
+  high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
+  5-min candles + spot) and the SMA level then. Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
   every 5 min before/after (user's request), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:

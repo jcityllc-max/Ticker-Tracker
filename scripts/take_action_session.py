@@ -53,6 +53,7 @@ import take_action_engine as eng
 import take_action_report as report
 import options_flow as flow
 import regime_engine as rg
+import smas
 
 # 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
 # Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
@@ -315,6 +316,12 @@ def fetch_hourly(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
     return {sym: [b for b in ta.parse_bars(rows) if b["t"].date() < now.date()] for sym, rows in _group(raw).items()}
 
 
+def fetch_daily_long(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
+    """~5 years of completed daily candles per ticker for the 10 / 50 / 200-day SMAs (smas.py)."""
+    raw = ex.rh.stocks.get_stock_historicals(tickers, interval="day", span="5year", bounds="regular")
+    return {sym: smas.parse_daily(rows, now.date()) for sym, rows in _group(raw).items()}
+
+
 def fetch_daily(tickers: list[str], now: datetime) -> dict[str, dict]:
     """prior_close and 5-day ATR from completed daily bars (today's bar excluded)."""
     raw = ex.rh.stocks.get_stock_historicals(tickers, interval="day", span="month", bounds="regular")
@@ -486,6 +493,15 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
             info_at["walls_day"] = now.date()
         except Exception as e:
             say("-", "WALLS", f"hourly history unavailable: {str(e)[:80]}")
+    if info_at.get("sma_day") != now.date() and now.timestamp() - info_at.get("sma_at", 0.0) >= NEWS_REFRESH_S:
+        info_at["sma_at"] = now.timestamp()
+        try:   # 10 / 50 / 200-day SMAs: daily history once a day (retried after NEWS_REFRESH_S)
+            dl = fetch_daily_long(tickers, now)
+            for sym in tickers:
+                states[sym]["hist_d"] = dl.get(sym) or []
+            info_at["sma_day"] = now.date()
+        except Exception as e:
+            say("-", "SMA", f"daily history unavailable: {str(e)[:80]}")
     for sym in tickers:
         st = states[sym]
         info = st.setdefault("info", {})
