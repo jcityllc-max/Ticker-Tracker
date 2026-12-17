@@ -74,20 +74,20 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
     out = "".join(f"<div class='sx'>{l}</div>" for l in lines)
     if days is None:
         return out + "<div class='sx'>SMAs: loading daily history</div>"
-    # user's request: each SMA in its own small cell, side by side, the breach text right under it
+    # user's request: each SMA in its own small cell, stacked top to bottom, the breach text right under it
     cells = []
     for x in smas.view(days, spot, now.date(), st.get("bars")):
         if "missing" in x:
-            cells.append(f"<td>SMA {x['n']}d<br><b>n/a</b><br><small>only {x['missing']} days</small></td>")
+            cells.append(f"<tr><td>SMA {x['n']}d <b>n/a</b><br><small>only {x['missing']} days</small></td></tr>")
             continue
         d = x["breach_date"]
         when = ("today" if d == now.date() else
                 (f"{d:%b %d}" if d.year == now.year else f"{d:%b %d '%y}") if d else "none in 5 yrs")
-        at_px = f"<br>@ {_money(x['breach_price'])}" if x["breach_price"] is not None else ""
+        at_px = f" @ {_money(x['breach_price'])}" if x["breach_price"] is not None else ""
         arrow = {"above": " ▲", "below": " ▼"}.get(x["side"], "")
-        cells.append(f"<td>SMA {x['n']}d<br><b>{_money(x['sma'])}</b>{arrow}"
-                     f"<br><small>breached {when}{at_px}</small></td>")
-    return out + f"<table class='smat'><tr>{''.join(cells)}</tr></table>"
+        cells.append(f"<tr><td>SMA {x['n']}d <b>{_money(x['sma'])}</b>{arrow}"
+                     f"<br><small>breached {when}{at_px}</small></td></tr>")
+    return out + f"<table class='smat'>{''.join(cells)}</table>"
 
 
 def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
@@ -632,7 +632,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .th{color:#1a5d2b}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
 .smat{border-collapse:collapse;margin-top:3pt;width:auto}
-.smat td{border:1px solid #ccc !important;padding:1pt 3pt;font-size:8pt;line-height:1.15;white-space:nowrap;vertical-align:top;text-align:center}
+.smat td{border:1px solid #ccc !important;padding:1pt 3pt;font-size:8pt;line-height:1.15;white-space:nowrap;vertical-align:top;text-align:left}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}

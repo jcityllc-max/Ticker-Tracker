@@ -748,8 +748,8 @@ ok("SMAs: today counts when today's range touches the SMA; too little history ->
                         {"begins_at": "2026-12-16T00:00:00Z", "high_price": "2", "low_price": "1", "close_price": "1.5"}],
                        _date(2026, 12, 17)) == [{"d": _date(2026, 12, 16), "high": 2.0, "low": 1.0, "close": 1.5}])
 ok("report: under the spot price - live session VWAP line, then SMA 10d / 50d / 200d each in its own cell with the breach under it",
-   "VWAP (session, live) <b>$" in nw and "<table class='smat'><tr><td>SMA 10d<br><b>$" in nw and "<small>breached " in nw
-   and "SMA 200d<br><b>n/a</b>" in nw and "Session VWAP (accumulated from 9:30, live)" in nw,
+   "VWAP (session, live) <b>$" in nw and "<table class='smat'><tr><td>SMA 10d <b>$" in nw and "<small>breached " in nw
+   and "SMA 200d <b>n/a</b>" in nw and "Session VWAP (accumulated from 9:30, live)" in nw,
    re.sub(r"<[^>]+>", " | ", nw[nw.find("VWAP (session"):])[:400])
 
 # trading engine never starts before 9:25 AM ET; report window from 8:30 (user's request)
