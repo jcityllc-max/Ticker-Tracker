@@ -187,12 +187,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   `action_view`): engine Buy -> trigger + climax stated at lock; engine Reversal -> stated with NO
   climax until the new direction locks; a live lock -> "trigger locked" + its climax instead of
   Wait; an invalidated lock -> "Reversal Detected (Call -> Put)" + Wait, no climax; Wait only when
-  no trigger is locked, and then shows the lean (side of VWAP) and both directions' projected
-  trigger + projected Parabolic Climax, marked "not locked" (user's request). HOLDING PERIOD (user's request): no separate
+  no trigger is locked, and then shows only the lean (side of VWAP) - the projected trigger / climax lines were
+  removed as duplicates of the Trigger column (user's request, Dec 17 2026); the 3-Regime Wait reason is shortened
+  (`_short_why`: "DMX +33/60 · ADX 26.7/30"). HOLDING PERIOD (user's request): no separate
   column; under each Call / Put trigger (section 1 `trigger_hold`, section 2 `_hold_only`) and ONLY when that
   side's trigger is met (engine Buy for that side, a live lock on that side, or a 3-Regime `r3lock` on that
   side not yet done): its Parabolic Climax and the holding period in force now (`hold_now` in the session:
-  options Take Action / 3-Regime / stock; report-only mode shows options | stock). Section 1 has 12 columns. UNDER THE
+  options Take Action / 3-Regime / stock; report-only mode shows both), kept SHORT (user's request): "↳ Climax $x · hold
+  opt 15m · stk 30m", "↳ 3-Regime 09:39: TP $x · hold opt TP+2m · stk 30m"; stops and profit floors are in the footer. Section 1 has 12 columns. UNDER THE
   SPOT PRICE (user's request, `spot_extras`, `.sx`, one line each): the session VWAP (accumulated from the 9:30
   open, live - the user asked for this; section 2's header now says so) and the 10 / 50 / 200-DAY SMAs
   (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a

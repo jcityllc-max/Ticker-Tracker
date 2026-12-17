@@ -15,6 +15,7 @@ it on the same schedule. Writing is atomic (temp file + rename) so a reload neve
 
 import html
 import os
+import re
 from datetime import datetime, timedelta
 
 import take_action_engine as eng
@@ -95,13 +96,12 @@ def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
     t = next((x for x in reversed(_live_locks(st)) if x["side"] == side), None)
     if sig == f"BUY_{side.upper()}" or t:
         climax = t["climax"] if t else row[f"{side}_tp"]
-        out.append(f"↳ Parabolic Climax <b>{_money(climax)}</b>"
-                   + (f"<br>↳ Holding: {_e(holds['ta'])}" if holds.get("ta") else ""))
+        out.append(f"↳ Climax <b>{_money(climax)}</b>" + (f" · hold {_e(holds['ta'])}" if holds.get("ta") else ""))
     lk = st.get("r3lock")
     if lk and lk["side"] == side and lk["status"] in ("ACTIVE", "REACHED"):
-        out.append(f"↳ 3-Regime triggered {lk['at']:%H:%M}: Parabolic Climax <b>{_money(lk['tp'])}</b>"
+        out.append(f"↳ 3-Regime {lk['at']:%H:%M}: TP <b>{_money(lk['tp'])}</b>"
                    + (" (reached, 2-min hold)" if lk["status"] == "REACHED" else "")
-                   + (f"<br>↳ Holding: {_e(holds['r3'])}" if holds.get("r3") else ""))
+                   + (f" · hold {_e(holds['r3'])}" if holds.get("r3") else ""))
     return "".join(f"<br><small class='th'>{x}</small>" for x in out)
 
 
@@ -111,10 +111,10 @@ def _hold_only(st: dict, row: dict, side: str, holds: dict | None) -> str:
     sig = row.get("signal_code")
     lines = []
     if (sig == f"BUY_{side.upper()}" or any(x["side"] == side for x in _live_locks(st))) and holds.get("ta"):
-        lines.append(f"Holding: {_e(holds['ta'])}")
+        lines.append(f"hold {_e(holds['ta'])}")
     lk = st.get("r3lock")
     if lk and lk["side"] == side and lk["status"] in ("ACTIVE", "REACHED") and holds.get("r3"):
-        lines.append(f"3-Regime TP {_money(lk['tp'])} · Holding: {_e(holds['r3'])}")
+        lines.append(f"3-Regime TP {_money(lk['tp'])} · hold {_e(holds['r3'])}")
     return "".join(f"<br><small class='th'>{x}</small>" for x in lines)
 
 
@@ -362,6 +362,15 @@ def _live_locks(st: dict) -> list[dict]:
     return [t for t in st.get("tracked", []) if t["status"] in ("ACTIVE", "CROSSED")]
 
 
+def _short_why(why: str) -> str:
+    """'needs DMX ±60 (now +33), ADX 30 (now 26.7)' -> 'DMX +33/60 · ADX 26.7/30' (user's request: shorter)."""
+    out = []
+    for part in why.removeprefix("needs ").split(", "):
+        m = re.fullmatch(r"(DMX|ADX) ±?([\d.]+) \(now ([+\-\d.]+)\)", part)
+        out.append(f"{m[1]} {m[3]}/{m[2]}" if m else part)
+    return " · ".join(out)
+
+
 def regime_html(st: dict) -> str:
     """One compact 3-Regime line under the Algorithmic Action (user's 3-Regime engine, regime_engine.py)."""
     r = st.get("regime3")
@@ -393,7 +402,7 @@ def regime_html(st: dict) -> str:
         body = (f"{icon} <b>{_e(state.title().replace('Active', 'ACTIVE'))}</b> {trig} · TP "
                 f"<b>{_money(r['call_tp'] if call else r['put_tp'])}</b>")
     else:
-        body = "⏳ Wait" + (f" <small>({_e(r['why'])})</small>" if r.get("why") else "")
+        body = "⏳ Wait" + (f" <small>({_e(_short_why(r['why']))})</small>" if r.get("why") else "")
     return f"<div class='r3'><small>3-Regime:</small> {body}{last}</div>"
 
 
@@ -437,15 +446,12 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
                 f"{_money(last['price'])} invalidated<br>⏸️ <b>Wait</b>: {to.lower()} direction not validated; its "
                 f"Parabolic Climax is stated once a {to.lower()} trigger locks", "exit", True)
     lean = "Call" if spot >= row["vwap"] else "Put"
-    projected = (f"<br>↳ <small>Projected if it locks now (not locked):</small><br>&nbsp;&nbsp;Call &gt; "
-                 f"{_money(row['call_trigger'])} → Parabolic Climax {_money(row['call_tp'])}<br>&nbsp;&nbsp;Put &lt; "
-                 f"{_money(row['put_trigger'])} → Parabolic Climax {_money(row['put_tp'])}")
+    # user's request: short; the projected triggers are already in the Trigger column (climax in section 2)
     if last and last["status"] == "CLIMAX":
-        return (f"✅ <b>{last['side'].capitalize()} setup reached its Parabolic Climax {_money(last['climax'])}</b> "
-                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> for the next trigger lock (leaning {lean}){projected}"
-                f"{_last_lock(last)}", "wait", False)
-    return (f"⏸️ <b>Wait</b>: no trigger locked (leaning {lean}, {'above' if lean == 'Call' else 'below'} VWAP)"
-            f"{projected}{_last_lock(last)}", "wait", False)
+        return (f"✅ <b>{last['side'].capitalize()} climax {_money(last['climax'])} reached</b> "
+                f"{last['status_at']:%H:%M}<br>⏸️ <b>Wait</b> · leaning {lean}{_last_lock(last)}", "wait", False)
+    return (f"⏸️ <b>Wait</b> · leaning {lean} ({'above' if lean == 'Call' else 'below'} VWAP){_last_lock(last)}",
+            "wait", False)
 
 
 def _last_lock(t: dict | None) -> str:
@@ -513,7 +519,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='zones'>{walls_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
-            f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
+            f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero γ {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
             f"<td>Call {_trig(row, st, 'call')}{trigger_hold(st, row, 'call', holds)}"
@@ -674,6 +680,9 @@ data feed Robinhood does not provide. Supply / demand walls: the nearest hourly 
 price that has been tested and rejected 2+ times in the last ~3 months since it was last broken (zone = ±0.25 hourly
 ATR; a close beyond it breaks it); today's tests are counted on 5-minute candles. In a 3-month backtest walls held on
 the next test about as often as any price level at the same distance, so no odds are shown.
+Hold (under a met trigger, for a buy made now): opt = options, stk = stock; "15m" = Climax or 15 min; "TP+2m" = 3-Regime
+take-profit then 2 more minutes; "3-6m" = stock held 3 min, then Climax, out at 6 min; stops always apply (options -30%,
+stock -5%); profit floors from 09:50 for buys made 09:33-09:59 (and stock 15:30-15:57).
 This page is information only; orders are placed only by a paper or live session.</div>
 </body></html>
 """

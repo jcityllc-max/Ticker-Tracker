@@ -705,7 +705,7 @@ ok("report: Robinhood earnings date and the 2 newest headlines in the driver col
    and "Reuters · " in nw and "Older story" in nw and "Oldest story" not in nw and "javascript:" not in nw
    and "Macro calendar: add FRED_API_KEY to .env" in nw, nw[nw.find("Earnings"):][:300] if "Earnings" in nw else nw[:200])
 # holding period moved under the trigger; shown only when that side's trigger is met (user's request)
-_H = {"ta": "options: Parabolic Climax or 15 min; stop -30%", "r3": "options: take-profit + 2 min; 15-min limit; stop -30%"}
+_H = {"ta": "opt 15m", "r3": "opt TP+2m, 15m max"}
 _rw = {"signal_code": "WAIT", "call_tp": 110.0, "put_tp": 90.0}
 _s0 = {"tracked": []}
 _s1 = {"tracked": [], "r3lock": {"side": "call", "tp": 112.5, "at": at(10, 5), "status": "ACTIVE"}}
@@ -715,17 +715,17 @@ ok("report: no trigger met -> no climax / holding under the triggers; header has
    and tar_._hold_only(_s0, _rw, "call", _H) == ""
    and "Holding Period" not in tar_.render_html(["X"], {"X": {"row": None}}, at(9, 0), pre={"X": {}}, holds=_H))
 ok("report: call trigger met (3-Regime) -> climax + holding under the CALL only; put lock -> under the PUT only",
-   "3-Regime triggered 10:05: Parabolic Climax <b>$112.50</b>" in tar_.trigger_hold(_s1, _rw, "call", _H)
-   and "15-min limit" in tar_.trigger_hold(_s1, _rw, "call", _H) and tar_.trigger_hold(_s1, _rw, "put", _H) == ""
-   and "Parabolic Climax <b>$91.00</b>" in tar_.trigger_hold(_s2, _rw, "put", _H)
-   and "Holding: options: Parabolic Climax or 15 min" in tar_.trigger_hold(_s2, _rw, "put", _H)
+   "3-Regime 10:05: TP <b>$112.50</b> · hold opt TP+2m, 15m max" in tar_.trigger_hold(_s1, _rw, "call", _H)
+   and tar_.trigger_hold(_s1, _rw, "put", _H) == ""
+   and "Climax <b>$91.00</b>" in tar_.trigger_hold(_s2, _rw, "put", _H) and "hold opt 15m" in tar_.trigger_hold(_s2, _rw, "put", _H)
    and tar_.trigger_hold(_s2, _rw, "call", _H) == ""
-   and "Holding:" in tar_.trigger_hold(_s0, dict(_rw, signal_code="BUY_CALL"), "call", _H))
+   and "hold opt" in tar_.trigger_hold(_s0, dict(_rw, signal_code="BUY_CALL"), "call", _H))
 ok("hold_now: holding in force by entry time (options take action / 3-Regime / stock)",
-   tas.hold_now(at(10, 30), "options") == "options: Parabolic Climax or 15 min; stop -30%"
-   and tas.hold_now(at(11, 30), "options", True) == "options: take-profit + 2 min; 5-min limit; stop -30%"
-   and "profit floors from 09:50" in tas.hold_now(at(9, 40), "options", True)
-   and tas.hold_now(at(9, 40), "stock").startswith("stock: Parabolic Climax or 30 min; stop -5%; profit floors"))
+   tas.hold_now(at(10, 30), "options") == "opt 15m"
+   and tas.hold_now(at(11, 30), "options", True) == "opt TP+2m, 5m max"
+   and tas.hold_now(at(9, 40), "options", True) == "opt TP+2m"
+   and tas.hold_now(at(9, 40), "stock") == "stk 30m" and tas.hold_now(at(11, 0), "stock") == "stk 3-6m"
+   and tas.hold_now(at(15, 40), "stock") == "stk to 15:57")
 
 # 10 / 50 / 200-day SMAs under the spot price, each with the date it was last breached (intraday touch)
 import smas as sm_
@@ -845,9 +845,9 @@ ok("action column: Wait only when no trigger is locked", "Wait" in v_wait and "t
    and "leaning Call" in v_wait, v_wait)
 ok("action column: a Wait cell keeps the day's last lock with its trigger, climax and outcome",
    "Last lock today: Put &lt; $664.64 (12:05 candle) → Parabolic Climax $657.64 · Cleared" in v_wait, v_wait)
-ok("action column: Wait shows both projected triggers with their projected Parabolic Climax (marked not locked)",
-   "not locked" in v_wait and "Call &gt; $680.00 → Parabolic Climax $690.00" in v_wait
-   and "Put &lt; $664.00 → Parabolic Climax $650.00" in v_wait and "Projected" not in v_inv, v_wait)
+ok("action column: Wait is short - no projected trigger / climax lines (they are in the Trigger column; user's request)",
+   "Projected" not in v_wait and "$680.00" not in v_wait and "$690.00" not in v_wait
+   and tar._short_why("needs DMX ±60 (now +33), ADX 30 (now 26.7)") == "DMX +33/60 · ADX 26.7/30", v_wait)
 pg = tar.render_html(["<B>"], {"<B>": {"row": None}}, at(12, 0), pre={"<B>": {"spot": 1.0, "prior_close": 2.0}})
 ok("report: Put/Call ratio shown under the DMX state with its change from the open",
    "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
