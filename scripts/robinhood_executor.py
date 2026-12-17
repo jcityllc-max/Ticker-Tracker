@@ -1138,8 +1138,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--stock-stop-loss-pct", type=float, default=5.0,
                         help="--take-action --stock: exit when the share price is this %% below entry (default 5)")
     parser.add_argument("--engine", choices=("take_action", "regime"), default="take_action",
-                        help="--paper --take-action: which engine drives entries (regime = the user's 3-Regime "
-                             "engine, paper only)")
+                        help="--take-action: which engine drives entries (regime = the user's 3-Regime engine; "
+                             "live entries still need phone approval)")
     parser.add_argument("--auto-start", action="store_true",
                         help="--live --take-action: start without typing LIVE (for Windows Task Scheduler). Needs "
                              "LIVE_AUTO_START=yes in .env; every buy still needs Approve on the phone")
@@ -1174,8 +1174,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.take_action and not (args.paper or args.live):
         parser.error("--take-action needs --paper or --live")
-    if args.engine != "take_action" and not (args.paper and args.take_action):
-        parser.error("--engine regime is paper only (--paper --take-action) until you approve it for live")
+    if args.engine != "take_action" and not args.take_action:
+        parser.error("--engine regime needs --take-action (with --paper or --live)")
     if args.auto_start and not (args.live and args.take_action):
         parser.error("--auto-start is only for --live --take-action")
     if args.take_action:
@@ -1197,6 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
                          "never go to your default account by accident")
         what = f"{args.qty} share(s) per trade, call signals only, stop loss {args.stock_stop_loss_pct:g}%" if args.stock else \
             f"qty {args.qty} | stop loss {args.stop_loss_pct:g}% per trade"
+        what += " | 3-Regime engine" if args.engine == "regime" else " | Take Action engine"
         print(f"LIVE TRADING with REAL money in account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
               f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
@@ -1222,7 +1223,7 @@ def main(argv: list[str] | None = None) -> int:
             args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
             max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
             approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
-            stock_stop_loss_pct=args.stock_stop_loss_pct / 100)
+            stock_stop_loss_pct=args.stock_stop_loss_pct / 100, engine=args.engine)
         return 0
     if args.watch and not args.paper:
         parser.error("--watch is only available with --paper (signals are not approved for live trading)")

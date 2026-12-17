@@ -262,6 +262,24 @@ ok("live stock: approved -> one share buy at the approved limit, then an automat
 ok("live stock: P&L counted per share (x1), trade closed", summ["trades_closed"] == 1 and abs(summ["pnl"]) < 20,
    summ["headline"])
 
-TOTAL = 31
+# ---------------------------------------------------------------- 3-Regime engine live (user approved Dec 17 2026)
+def steep_market():
+    return Market(path=lambda m: 0.0 if m < 30 else 0.4 * (m - 30), vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
+phone_r = FakePhone()
+summ_r, lines_r, calls_r = live(steep_market(), phone_r, engine="regime", max_trades=3)
+buys_r = orders(calls_r, "order_buy_option_limit")
+ok("live 3-Regime: every buy is approved on the phone first; the prompt states the 3-Regime exits",
+   buys_r and len(phone_r.requests) >= len(buys_r) and all("3-Regime exits automatically" in m for _, m in phone_r.requests)
+   and any("3-Regime engine drives entries" in l for l in lines_r), (len(buys_r), phone_r.requests[:1]))
+ex_r = [l for l in lines_r if "EXIT (LIVE)" in l]
+ok("live 3-Regime: exits are automatic sells (take-profit + 2 min / time limit / floors), daily limit kept",
+   ex_r and len(buys_r) <= 3 and len(orders(calls_r, "order_sell_option_limit")) >= len(ex_r)
+   and summ_r["trades_closed"] == len(buys_r), (ex_r[:3], len(buys_r)))
+phone_n = FakePhone(answers=["REJECTED"] * 50)
+summ_n, lines_n, calls_n = live(steep_market(), phone_n, engine="regime", max_trades=3)
+ok("live 3-Regime: rejected on the phone -> no order at all", phone_n.requests and not orders(calls_n, "order_buy_option_limit"),
+   len(phone_n.requests))
+
+TOTAL = 34
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

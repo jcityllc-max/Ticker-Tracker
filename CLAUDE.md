@@ -28,6 +28,7 @@ python3 tests/test_take_action.py                        # offline tests for the
 python3 scripts/robinhood_executor.py --paper --take-action      # Take Action engine, full watchlist, NO orders
 python3 scripts/robinhood_executor.py --paper --take-action --tickers TSLA META
 python3 scripts/robinhood_executor.py --paper --take-action --engine regime      # user's 3-Regime engine drives entries, NO orders
+python3 scripts/robinhood_executor.py --live --take-action --engine regime --tickers TSLA   # 3-Regime, REAL orders, each approved on the phone
 python3 tests/test_live_take_action.py                   # offline tests for live mode + phone approvals (fakes only)
 python3 scripts/robinhood_executor.py --setup-phone      # generate private ntfy topics for phone approvals
 python3 scripts/robinhood_executor.py --check-live       # login + account + phone round trip, NO orders
@@ -46,7 +47,7 @@ python3 scripts/robinhood_executor.py                    # no flag: runs as an M
 ```
 
 Run all three test scripts after any change; they must print `45/45 passed`, `133/133 passed` and
-`31/31 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+`34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -167,8 +168,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   price falls `STOCK_STOP_LOSS_PCT` = 5% below entry, at any time (`--stock-stop-loss-pct`);
   options keep 30% on the option bid. Sells start at the bid and step down.
   P&L multiplier 1 (options 100). `StockPaperBroker` / `StockLiveBroker`.
-  STOCK PROFIT TIERS (user's rule; PAPER stock only, `pos["tiers"]` set by StockPaperBroker, live stock
-  unchanged until approved; `stock_tier`, `STOCK_TIER_WINDOWS`, checked in `stock_exit_reason` after the
+  STOCK PROFIT TIERS (user's rule; paper AND live since Dec 17 2026 - user skipped paper -, `pos["tiers"]` set by
+  StockPaperBroker / StockLiveBroker; `stock_tier`, `STOCK_TIER_WINDOWS`, checked in `stock_exit_reason` after the
   stop): the take-profit counts as 100%; floors at 10 / 30 / 50 / 75 / 90% of the way from the buy
   price to the take-profit (ratchet, `STOCK_TIERS`; 10% replaced break even because the user wants
   >= 46% winners); share price falling back under the highest floor -> sell at the bid (`TIER_<n>PCT_OF_TP`). Active from 09:50 for shares bought 09:33-09:59 and
@@ -266,8 +267,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   reaching its TP is not sold at once: held 2 min (`pos["ext"]`), protected by a stop limit at the
   option bid seen at the TP (never below the 30% stop); bid under it -> sold at that floor
   (`CLIMAX_TP_FLOOR`), else at 2 min (or 15:57) the bid (`CLIMAX_2MIN_EXTENSION`), i.e. the greatest
-  of extension / TP / stop value. Paper assumes the stop limit fills. Report shows the locked TP. LIVE REFUSES
-  `--engine regime` (session raises, CLI errors) until the user approves it. Backtests (Sep 21 - Dec 15
+  of extension / TP / stop value. Paper assumes the stop limit fills. Report shows the locked TP. LIVE (user
+  approved Dec 17 2026, skipping paper: "go straight to live engines, I still approve the trades"):
+  `--live --take-action --engine regime` (`LiveBroker.engine`); every entry still needs phone approval and the
+  daily trade / loss limits apply; the prompt states the 3-Regime exits; `LiveBroker.enter` uses
+  `r3_max_hold` and marks the trade `r3`. Live has no resting stop orders: the 2-min extension floor and the
+  early profit floors are watched every poll and, once broken, sold from the bid down (`broker.exit`), so a
+  fill can land below the floor. `start_live_stock.bat` still runs the Take Action engine. Backtests (Sep 21 - Dec 15
   2026, 12 tickers): 5-min candle-break version ~10 entries/day, right direction 15 min later 52%,
   TP within 20 min ~1%; stricter variants failed out of sample (17-34%); the 3x1-min confirmation
   version (Dec 1-15, 1-min candles) was 37%; 106 rule / time-window combinations (trend, fade, VWAP,

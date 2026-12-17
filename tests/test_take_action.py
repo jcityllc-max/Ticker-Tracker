@@ -383,14 +383,15 @@ ok("stock tiers: 15:30-15:57 for any shares held; not 10:00-15:29 for later buys
                              104.0, at(9, 55)) == "TIER_50PCT_OF_TP")
 
 try:
-    tas.run_take_action(["TSLA"], live=True, engine="regime"); live_r = False
+    tas.run_take_action(["TSLA"], live=True, engine="nope"); bad_r = False
 except ValueError:
-    live_r = True
+    bad_r = True
 try:
-    ex.main(["--live", "--take-action", "--engine", "regime"]); cli_r = False
+    ex.main(["--live", "--engine", "regime"]); cli_r = False
 except SystemExit as e:
     cli_r = e.code == 2
-ok("3-Regime: refused for live (session and command line) until the user approves it", live_r and cli_r)
+ok("3-Regime: unknown engine refused; --engine needs --take-action (live allowed since the user approved it)",
+   bad_r and cli_r)
 
 # ---------------------------------------------------------------- full paper session
 

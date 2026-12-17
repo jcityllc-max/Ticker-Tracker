@@ -774,6 +774,9 @@ def regime_extension(sym: str, st: dict, pos: dict, spot: float, now: datetime, 
         price, reason = max(bid, w["floor"]), "CLIMAX_2MIN_EXTENSION"
     else:
         return
+    if getattr(broker, "live", False):   # live: no resting stop order; sell from the bid down now
+        broker.exit(sym, st, pos, reason, spot, now)
+        return
     if _sim_exit(pos, reason, spot, now, getattr(broker, "qty", pos.get("qty", 1)), say, price=price):
         st["position"] = None
 
@@ -953,7 +956,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
             floor = max(bid or 0.0, stop_bid)
             pos["ext"] = {"until": now + timedelta(seconds=R3_EXTENSION_S), "floor": floor, "spot": spot}
             say(sym, "CLIMAX HOLD", f"take-profit {pos['tp']:.2f} reached (spot {spot:.2f}): holding 2 min until "
-                f"{pos['ext']['until']:%H:%M:%S}; stop limit at option bid {floor:.2f} protects the take-profit value")
+                f"{pos['ext']['until']:%H:%M:%S}; sold sooner if the option bid falls under {floor:.2f} (take-profit value)")
             return
         tier_before = pos.get("tier")
         early = r3_early_tier(pos, bid, now)
@@ -964,7 +967,10 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         if (pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"]):
             reason = "PARABOLIC_CLIMAX_TP"
         elif early:
-            if _sim_exit(pos, early[0], spot, now, getattr(broker, "qty", pos.get("qty", 1)), say, price=early[1]):
+            if getattr(broker, "live", False):   # live: sell from the bid down as soon as the floor breaks
+                say(sym, "PROFIT FLOOR", f"option bid {bid:.2f} fell under the floor {early[1]:.2f}; selling")
+                broker.exit(sym, st, pos, early[0], spot, now)
+            elif _sim_exit(pos, early[0], spot, now, getattr(broker, "qty", pos.get("qty", 1)), say, price=early[1]):
                 st["position"] = None
             return
         elif bid is not None and bid <= stop_bid:
@@ -1141,7 +1147,7 @@ class StockPaperBroker(PaperBroker):
         trade = {"ticker": sym, "action": sig, "side": "call", "kind": "stock", "contract": f"{self.qty} sh {sym}",
                  "entry_spot": spot, "entry_at": now, "entry_fill": q["ask"], "entry_limit": q["ask"], "tp": tp,
                  "state": "HOLDING", "fails": 0, "qty": self.qty, "stop": stop, "stop_pct": pct, **h,
-                 "tiers": True}   # profit tiers: paper stock only until approved for live
+                 "tiers": True}   # profit tiers (paper and live)
         self.say(sym, "ENTRY (SIM)", f"{plain(row['action_md'])} -> would BUY {self.qty} share(s) at ask {q['ask']:.2f} "
                  f"(bid {q['bid']:.2f}) | exit: {stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%); "
                  f"profit tiers (10 / 30 / 50 / 75 / 90% of the way to the take-profit) from 09:50 if bought before 10:00 "
@@ -1236,21 +1242,33 @@ class LiveBroker:
             _on_skipped(st, sig, side, now)
             return
         tp = row["call_tp"] if side == "call" else row["put_tp"]
-        max_hold = max_hold_seconds(now)
+        r3 = bool(row.get("r3"))   # 3-Regime entry: its own time limits, 2-min extension, early profit floors
+        max_hold = r3_max_hold(now) if r3 else max_hold_seconds(now)
         contract = f"{opt['expiration']} ${opt['strike']:g} {side.upper()}"
+        spct = getattr(self, 'stop_loss_pct', STOP_LOSS_PCT)
+        if r3:
+            plan = (f"take-profit {tp:.2f} (locked at the trigger), then held 2 min more; stop loss at option bid "
+                    f"{limit * (1 - spct):.2f} (-{int(round(spct * 100))}%); "
+                    + (f"time limit {max_hold // 60} min" if max_hold else
+                       "no time limit" + ("; from 09:50 profit floors at break even/30/50/75/90%"
+                                          if now.time() < R3_EARLY_END else "; sold by 15:58")))
+        else:
+            plan = None
         title = f"{sym} {sig.replace('_', ' ')}: approve live order?"
         msg = (f"BUY {self.qty} {contract} at limit ${limit:.2f} (midpoint of bid {opt['bid']:.2f} / ask "
                f"{opt['ask']:.2f}), max cost ${cost:,.2f}.\n"
-               f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f}, stop loss at option bid "
-               f"{limit * (1 - getattr(self, 'stop_loss_pct', STOP_LOSS_PCT)):.2f} (-{int(round(getattr(self, 'stop_loss_pct', STOP_LOSS_PCT) * 100))}%), "
-               f"or after {max_hold // 60} min.\n"
-               f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
+               + (f"Spot {spot:.2f}. 3-Regime exits automatically: {plan}.\n" if r3 else
+                  f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f}, stop loss at option bid "
+                  f"{limit * (1 - spct):.2f} (-{int(round(spct * 100))}%), or after {max_hold // 60} min.\n")
+               + f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
         self.say(sym, "APPROVAL", f"sent to phone: BUY {self.qty} {contract} limit ${limit:.2f}, max ${cost:,.2f} "
                  f"(expires {int(self.approval_timeout)}s)")
         self.reserved += 1
         st["pending"] = "approval"
         ctx = {"sig": sig, "side": side, "opt": opt, "limit": limit, "tp": tp, "max_hold": max_hold,
                "contract": contract, "spot": spot, "staged_at": now}
+        if r3:
+            ctx.update(plan=plan, extra={"r3": True})
         self.futures[sym] = ("entry", self.pool.submit(self._entry_job, sym, ctx, title, msg), ctx)
 
     def _entry_job(self, sym: str, ctx: dict, title: str, msg: str) -> dict:
@@ -1433,7 +1451,8 @@ class StockLiveBroker(LiveBroker):
         h, tp = stock_hold(now), row["call_tp"]
         pct = getattr(self, "stock_stop_pct", STOCK_STOP_LOSS_PCT)
         stop = round(limit * (1 - pct), 2)
-        plan = f"{stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%)"
+        plan = (f"{stock_plan(h, tp)}; stop loss {stop:.2f} (-{pct * 100:g}%); profit floors at 10/30/50/75/90% "
+                f"of the way to the take-profit (from 09:50 if bought before 10:00, and 15:30-15:57)")
         contract = f"{self.qty} sh {sym}"
         title = f"{sym} {sig.replace('_', ' ')}: approve live STOCK order?"
         msg = (f"BUY {self.qty} share(s) of {sym} at limit ${limit:.2f} (bid {q['bid']:.2f} / ask {q['ask']:.2f}), "
@@ -1445,7 +1464,7 @@ class StockLiveBroker(LiveBroker):
         st["pending"] = "approval"
         ctx = {"sig": sig, "side": "call", "opt": None, "limit": limit, "tp": tp, "max_hold": h["max_hold"] or 0,
                "contract": contract, "spot": spot, "staged_at": now, "plan": plan,
-               "extra": {"kind": "stock", "stop": stop, "stop_pct": pct, **h}}
+               "extra": {"kind": "stock", "stop": stop, "stop_pct": pct, **h, "tiers": True}}
         self.futures[sym] = ("entry", self.pool.submit(self._entry_job, sym, ctx, title, msg), ctx)
 
     def _entry_job(self, sym: str, ctx: dict, title: str, msg: str) -> dict:
@@ -1485,8 +1504,6 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     engine: str = "take_action") -> dict:
     if engine not in ("take_action", "regime"):
         raise ValueError(f"unknown engine {engine}")
-    if live and engine != "take_action":
-        raise ValueError("the 3-Regime engine is paper / report only until the user approves it for live")
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = ("live" if live else "paper") + ("_stock" if stock else "")
     if report_path == "":
@@ -1507,26 +1524,27 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
             raise RuntimeError("live mode needs a phone approver (NTFY_TOPIC / NTFY_REPLY_TOPIC)")
         broker = (StockLiveBroker if stock else LiveBroker)(approver, qty, nearest, say, max_trades, max_daily_loss,
                                                              approval_timeout, live_pool)
+        broker.engine = engine   # user approved the 3-Regime engine for live (Dec 17 2026); phone approval unchanged
         say("-", "START", f"TAKE ACTION LIVE session: REAL orders, each entry needs Approve on your phone | "
             f"{', '.join(tickers)} | qty {qty} | max {max_trades} trades/day | stop after est. loss "
             f"${max_daily_loss:,.0f} | approval timeout {int(approval_timeout)}s | log {log_path}")
     else:
         broker = (StockPaperBroker if stock else PaperBroker)(qty, nearest, say)
         broker.engine = engine
-        if engine == "regime":
-            say("-", "ENGINE", "3-Regime engine drives entries: ACTIVE CALL when price breaks above the last "
-                f"completed 5-min candle high with DMX >= +{rg.DMX_MIN}, ADX >= {rg.ADX_MIN:.0f} and expanding "
-                "(puts mirror); take-profit = 85% of the regime's projected range. Backtest Sep-Dec 2026: right "
-                "direction 15 min later ~52%")
         say("-", "START", f"TAKE ACTION PAPER session, no orders will be placed | {', '.join(tickers)} | qty {qty} | "
             f"{'nearest' if nearest else '0DTE'} expiry | log {log_path}")
+    if engine == "regime":
+        say("-", "ENGINE", "3-Regime engine drives entries: ACTIVE CALL when price breaks above the last "
+            f"completed 5-min candle high with DMX >= +{rg.DMX_MIN}, ADX >= {rg.ADX_MIN:.0f} and expanding "
+            "(puts mirror); take-profit = 85% of the regime's projected range. Backtest Sep-Dec 2026: right "
+            "direction 15 min later ~52%")
     if stock:
         say("-", "STOCK", f"STOCK mode: buys {qty} share(s) on call signals only (put signals are commentary) | exits "
             f"by entry time: 09:30-10:00 Parabolic Climax or 30 min; 10:01-10:30 Climax or 15 min; 10:31-15:30 hold "
             f"3 min, then Climax, out at 6 min; after 15:30 sold at {STOCK_CLOSE:%H:%M} | stop loss when the share "
             f"price falls {stock_stop_loss_pct * 100:g}% below entry (any time)"
-            + ("" if live else " | profit floors at 10/30/50/75/90% of the way to the take-profit: from 09:50 for "
-               "shares bought 09:33-09:59, and 15:30-15:57 for any shares held"))
+            + " | profit floors at 10/30/50/75/90% of the way to the take-profit: from 09:50 for "
+              "shares bought 09:33-09:59, and 15:30-15:57 for any shares held")
     if engine == "regime" and not stock:
         exits = (f"exits (3-Regime): take-profit locked at the trigger, then held 2 min more (floor = take-profit value); "
                  f"time limit by entry: 10:00-11:01 15 min, 11:02-12:00 5 min, none 09:33-09:59 (from 09:50 profit "
