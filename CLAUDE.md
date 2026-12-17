@@ -273,7 +273,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   daily trade / loss limits apply; the prompt states the 3-Regime exits; `LiveBroker.enter` uses
   `r3_max_hold` and marks the trade `r3`. Live has no resting stop orders: the 2-min extension floor and the
   early profit floors are watched every poll and, once broken, sold from the bid down (`broker.exit`), so a
-  fill can land below the floor. `start_live_stock.bat` still runs the Take Action engine. Backtests (Sep 21 - Dec 15
+  fill can land below the floor. `start_live_stock.bat` runs the 3-Regime engine (user's choice, Dec 17 2026). Backtests (Sep 21 - Dec 15
   2026, 12 tickers): 5-min candle-break version ~10 entries/day, right direction 15 min later 52%,
   TP within 20 min ~1%; stricter variants failed out of sample (17-34%); the 3x1-min confirmation
   version (Dec 1-15, 1-min candles) was 37%; 106 rule / time-window combinations (trend, fade, VWAP,
