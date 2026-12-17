@@ -109,6 +109,43 @@ def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
     return "".join(f"<br><small class='th'>{x}</small>" for x in out)
 
 
+def management_html(st: dict, row: dict, holds: dict | None) -> str:
+    """Management Action column (user's request; replaced the Trigger Spot Price column): what to do now for
+    this ticker, then the open position (entry, now, take-profit, stop, profit floor, sell-by) when one is held.
+    Display only: the trading session makes its own decisions."""
+    holds = holds or {}
+    lk, sig, r = st.get("r3lock"), row.get("signal_code"), st.get("regime3") or {}
+    if lk and lk["status"] == "REACHED":
+        ins = (f"🎯 <b>TP {_money(lk['tp'])} reached</b> {lk['reached_at']:%H:%M}: held 2 min, sold by "
+               f"{lk['reached_at'] + timedelta(seconds=120):%H:%M:%S}")
+    elif lk and lk["status"] == "ACTIVE":
+        up = lk["side"] == "call"
+        ins = (f"{'🟢' if up else '🔴'} <b>BUY {lk['side'].upper()} {'&gt;' if up else '&lt;'} {_money(lk['trigger'])}</b> "
+               f"<small>(3-Regime {lk['at']:%H:%M})</small><br>TP <b>{_money(lk['tp'])}</b>"
+               + (f" · hold {_e(holds['r3'])}" if holds.get("r3") else "")
+               + ("" if up else "<br><small>stock mode: no short selling (calls only)</small>"))
+    elif sig in ("BUY_CALL", "BUY_PUT"):
+        side = "call" if sig == "BUY_CALL" else "put"
+        t = next((x for x in reversed(_live_locks(st)) if x["side"] == side), None)
+        trig, climax = (t["price"], t["climax"]) if t else (row[f"{side}_trigger"], row[f"{side}_tp"])
+        ins = (f"{'🟢' if side == 'call' else '🔴'} <b>BUY {side.upper()} {'&gt;' if side == 'call' else '&lt;'} "
+               f"{_money(trig)}</b> <small>(Take Action)</small><br>Climax <b>{_money(climax)}</b>"
+               + (f" · hold {_e(holds['ta'])}" if holds.get("ta") else ""))
+    elif _live_locks(st):
+        t = _live_locks(st)[-1]
+        up = t["side"] == "call"
+        ins = (f"🔒 <b>READY {t['side'].upper()} {'&gt;' if up else '&lt;'} {_money(t['price'])}</b> "
+               f"<small>(locked, valid)</small><br>Climax {_money(t['climax'])} · buy only if the trigger breaks")
+    elif str(r.get("state", "")).endswith("Watch"):
+        ins = f"🟡 <b>WATCH</b> {_e(r['state'])} · not a buy yet"
+    else:
+        ins = "⏸️ <b>WAIT</b>: no valid trigger · no new buys"
+    pos = st.get("mgmt_pos")
+    if pos:
+        ins += "<div class='mpos'>" + "<br>".join(_e(x) for x in pos) + "</div>"
+    return ins
+
+
 def _hold_only(st: dict, row: dict, side: str, holds: dict | None) -> str:
     """Section 2: the climax is already in the cell; add only the holding period once triggered."""
     holds = holds or {}
@@ -517,7 +554,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
-            "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;) · Climax &amp; Holding once triggered", "Time Expectation (Execute / Abandon)")
+            "Setup / Lock &amp; Parabolic Climax (tracking)", "Management Action (what to do now · your open position)", "Time Expectation (Execute / Abandon)")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
         st = states.get(sym) or {}
@@ -548,8 +585,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero γ {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
-            f"<td>Call {_trig(row, st, 'call')}{trigger_hold(st, row, 'call', holds)}"
-            f"<br>Put {_trig(row, st, 'put')}{trigger_hold(st, row, 'put', holds)}</td>"
+            f"<td class='mgmt'>{management_html(st, row, holds)}</td>"
             f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td></tr>")
     out.append("</table>")
     return "\n".join(out)
@@ -660,6 +696,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
+.mgmt{min-width:150px}
+.mpos{margin-top:3pt;padding:2pt 4pt;background:#fff7e0;border-left:3px solid #e0a800;font-size:8.5pt}
 .gmap{margin-top:2pt;padding-top:2pt;border-top:1px dotted #c5cbd6;font-size:8.5pt}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}

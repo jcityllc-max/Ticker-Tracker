@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `144/144 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `147/147 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -197,7 +197,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   side's trigger is met (engine Buy for that side, a live lock on that side, or a 3-Regime `r3lock` on that
   side not yet done): its Parabolic Climax and the holding period in force now (`hold_now` in the session:
   options Take Action / 3-Regime / stock; report-only mode shows both), kept SHORT (user's request): "↳ Climax $x · hold
-  opt 15m · stk 30m", "↳ 3-Regime 09:39: TP $x · hold opt TP+2m · stk 30m"; stops and profit floors are in the footer. Section 1 has 12 columns. UNDER THE
+  opt 15m · stk 30m", "↳ 3-Regime 09:39: TP $x · hold opt TP+2m · stk 30m"; stops and profit floors are in the footer. Section 1 has 12 columns. MANAGEMENT ACTION column (user's request, Dec 17 2026; replaced the Trigger Spot Price
+  column - display only, trading decides on its own; `management_html`, `.mgmt` / `.mpos`): what to do now (3-Regime
+  TP reached -> sold-by time; 3-Regime ACTIVE -> BUY side > trigger, TP, hold; Take Action Buy; valid lock -> READY;
+  3-Regime Watch; else WAIT) and, under it, the open position (`position_lines`: entry, now / option bid %, TP, stop,
+  profit floor, out-by or 2-min hold). The trading session writes its positions every poll to `logs/positions.json`
+  (`write_positions`, never raises); the --report window shows them only if written in the last
+  `POSITIONS_FRESH_S` = 120 s (`load_positions`); a session page uses its own `st["position"]`. `trigger_hold` is
+  no longer used in section 1 (section 2 keeps `_hold_only`). UNDER THE
   SPOT PRICE (user's request, `spot_extras`): one `.sx` line with the session VWAP (accumulated from the 9:30
   open, live - the user asked for this; section 2's header now says so) and the 10 / 50 / 200-DAY SMAs
   (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a

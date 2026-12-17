@@ -749,6 +749,44 @@ ok("hold_now: holding in force by entry time (options take action / 3-Regime / s
    and tas.hold_now(at(9, 40), "stock") == "stk 30m" and tas.hold_now(at(11, 0), "stock") == "stk 3-6m"
    and tas.hold_now(at(15, 40), "stock") == "stk to 15:57")
 
+# Management Action column (user's request; replaced Trigger Spot Price): what to do now + the open position
+_mrow = {"signal_code": "WAIT", "call_trigger": 110.0, "put_trigger": 90.0, "call_tp": 115.0, "put_tp": 85.0}
+_mw = tar_.management_html({"tracked": []}, _mrow, _H)
+_mr3 = tar_.management_html({"tracked": [], "r3lock": {"side": "call", "trigger": 108.0, "tp": 112.5, "at": at(10, 5),
+                                                         "status": "ACTIVE"}}, _mrow, _H)
+_mtp = tar_.management_html({"tracked": [], "r3lock": {"side": "call", "trigger": 108.0, "tp": 112.5, "at": at(10, 5),
+                                                         "status": "REACHED", "reached_at": at(10, 20)}}, _mrow, _H)
+_mlk = tar_.management_html(_s2, _mrow, _H)
+_mta = tar_.management_html(_s0, dict(_mrow, signal_code="BUY_CALL"), _H)
+ok("management action: Wait / 3-Regime buy with TP + hold / TP reached sell-by / valid lock ready / Take Action buy",
+   "WAIT" in _mw and "no new buys" in _mw
+   and "BUY CALL &gt; $108.00" in _mr3 and "TP <b>$112.50</b> · hold opt TP+2m, 15m max" in _mr3
+   and "TP $112.50 reached" in _mtp and "sold by 10:22:00" in _mtp
+   and "READY PUT &lt; $95.00" in _mlk and "locked, valid" in _mlk
+   and "BUY CALL &gt; $110.00" in _mta and "Climax <b>$115.00</b>" in _mta, (_mw, _mr3, _mtp, _mlk, _mta))
+_spos = {"kind": "stock", "contract": "1 sh TSLA", "entry_fill": 380.0, "entry_at": at(9, 41), "tp": 390.0, "qty": 1,
+         "stop": 361.0, "stop_pct": 0.05, "min_hold": None, "max_hold": 1800, "close_at": None, "tier": 0.3}
+_opos = {"contract": "TSLA 12/17 385C", "entry_fill": 2.0, "entry_at": at(10, 5), "tp": 390.0, "qty": 1,
+         "max_hold": 900, "last_bid": 2.4, "side": "call"}
+_pl_s = tas.position_lines(_spos, at(9, 55), 382.0)
+_pl_o = tas.position_lines(_opos, at(10, 10), 386.0)
+_pl_x = tas.position_lines(dict(_opos, ext={"until": at(10, 12, 30), "floor": 2.6}), at(10, 11), 390.5)
+ok("management action: position lines - stock (now %, TP, stop, profit floor, out by) and option (bid %, stop bid, out by, 2-min hold)",
+   _pl_s[0] == "HOLDING 1 sh TSLA @ $380.00 since 09:41 · now $382.00 (+0.53%)"
+   and _pl_s[1] == "TP $390.00 · stop $361.00 (-5%) · floor $383.00 (30% of the way)" and _pl_s[2] == "out by 10:11"
+   and "bid $2.40 (+20%)" in _pl_o[0] and "stop bid $1.40 (-30%)" in _pl_o[1] and _pl_o[2] == "out by 10:20"
+   and "holding until 10:12:30" in _pl_x[1] and "$2.60" in _pl_x[1], (_pl_s, _pl_o, _pl_x))
+import tempfile as _tf
+_pp = os.path.join(_tf.mkdtemp(), "positions.json")
+_pst = {"TSLA": dict(tas.new_state(), position=dict(_spos, side="call"), row={"live_spot": 382.0}), "SOXL": tas.new_state()}
+tas.write_positions(_pp, ["TSLA", "SOXL"], _pst, at(9, 55))
+_lp1, _lp2 = tas.load_positions(_pp, at(9, 56)), tas.load_positions(_pp, at(9, 58))
+_rs = {"TSLA": dict(tas.new_state(), row=None)}
+tas.write_report_page(os.path.join(os.path.dirname(_pp), "r.html"), ["TSLA"], _rs, at(9, 56), "report only", positions=_lp1)
+ok("management action: the trading session writes its open positions each poll; the report window shows them only while fresh (2 min)",
+   list(_lp1) == ["TSLA"] and _lp1["TSLA"][0].startswith("HOLDING 1 sh TSLA") and _lp2 == {}
+   and _rs["TSLA"]["mgmt_pos"] == _lp1["TSLA"] and tas.load_positions(_pp + "x", at(9, 56)) == {}, (_lp1, _lp2))
+
 # 10 / 50 / 200-day SMAs under the spot price, each with the date it was last breached (intraday touch)
 import smas as sm_
 from datetime import date as _date
@@ -881,7 +919,7 @@ ok("report: walls and Directional Skew share one column (skew under the walls); 
    "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)" in nw
    and "class='gmap'" in nw
    and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
-   and nw.split("<h2>2.")[0].count("<th>") == 12 and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
+   and nw.split("<h2>2.")[0].count("<th>") == 12 and "Management Action (what to do now" in nw and "class='mgmt'" in nw and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
@@ -890,6 +928,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 144
+TOTAL = 147
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

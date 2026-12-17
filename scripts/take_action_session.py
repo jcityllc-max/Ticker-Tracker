@@ -1125,13 +1125,95 @@ def hold_now(now: datetime, kind: str, r3: bool = False) -> str:
     return f"opt {max_hold_seconds(now) // 60}m"
 
 
+POSITIONS_FILE = "positions.json"   # the trading session's open positions, for the --report window
+POSITIONS_FRESH_S = 120             # older than this = the session is not running: not shown
+
+
+def position_lines(pos: dict, now: datetime, spot: float | None, stop_pct: float = STOP_LOSS_PCT) -> list[str]:
+    """Plain-text management lines for one open position (report's Management Action column)."""
+    e, qty = pos["entry_fill"], pos.get("qty", 1)
+    if pos.get("kind") == "stock":
+        pct = (spot / e - 1) * 100 if spot and e else 0.0
+        lines = [f"HOLDING {pos['contract']} @ ${e:.2f} since {pos['entry_at']:%H:%M}"
+                 + (f" · now ${spot:.2f} ({pct:+.2f}%)" if spot else "")]
+        lv = [f"TP ${pos['tp']:.2f}"]
+        if pos.get("stop"):
+            lv.append(f"stop ${pos['stop']:.2f} (-{pos.get('stop_pct', STOCK_STOP_LOSS_PCT) * 100:g}%)")
+        if pos.get("tier") is not None:
+            lv.append(f"floor ${e + pos['tier'] * (pos['tp'] - e):.2f} ({int(round(pos['tier'] * 100))}% of the way)")
+        lines.append(" · ".join(lv))
+        if pos.get("close_at"):
+            lines.append(f"sold at {pos['close_at']:%H:%M}")
+        elif pos.get("max_hold"):
+            end = pos["entry_at"] + timedelta(seconds=pos["max_hold"])
+            lines.append((f"TP counts after {pos['min_hold'] // 60} min · " if pos.get("min_hold") else "")
+                         + f"out by {end:%H:%M}")
+        return lines
+    bid = pos.get("last_bid")
+    lines = [f"HOLDING {qty} {pos['contract']} @ ${e:.2f} since {pos['entry_at']:%H:%M}"
+             + (f" · bid ${bid:.2f} ({(bid / e - 1) * 100:+.0f}%)" if bid is not None and e else "")]
+    if pos.get("ext"):
+        x = pos["ext"]
+        lines.append(f"TP reached: holding until {x['until']:%H:%M:%S}, sold if the bid falls under ${x['floor']:.2f}")
+        return lines
+    lv = [f"TP at spot ${pos['tp']:.2f}", f"stop bid ${round(e * (1 - stop_pct), 2):.2f} (-{stop_pct * 100:g}%)"]
+    if pos.get("tier") is not None:
+        lv.append(f"floor bid ${e * (1 + pos['tier']):.2f} "
+                  f"({'break even' if not pos['tier'] else '+%d%%' % round(pos['tier'] * 100)})")
+    lines.append(" · ".join(lv))
+    lines.append(f"out by {pos['entry_at'] + timedelta(seconds=pos['max_hold']):%H:%M}" if pos.get("max_hold")
+                 else "no time limit · sold by 15:57")
+    return lines
+
+
+def _session_positions(tickers, states, now, stop_pct) -> dict:
+    out = {}
+    for sym in tickers:
+        st = states.get(sym) or {}
+        if st.get("position"):
+            out[sym] = position_lines(st["position"], now, (st.get("row") or {}).get("live_spot"), stop_pct)
+        elif st.get("pending"):
+            out[sym] = [f"order / approval pending ({st['pending']})"]
+    return out
+
+
+def write_positions(path: str, tickers, states, now: datetime, stop_pct: float = STOP_LOSS_PCT) -> None:
+    """Every poll the trading session writes its open positions for the --report window. Never raises."""
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"t": now.isoformat(), "positions": _session_positions(tickers, states, now, stop_pct)}, f)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def load_positions(path: str, now: datetime) -> dict:
+    """The trading session's open positions if it wrote them in the last POSITIONS_FRESH_S, else {}."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        age = (now - datetime.fromisoformat(d["t"])).total_seconds()
+        return d.get("positions") or {} if 0 <= age <= POSITIONS_FRESH_S else {}
+    except Exception:
+        return {}
+
+
 def write_report_page(path: str, tickers: list[str], states: dict, now: datetime, mode: str,
-                      pre: dict | None = None, stock: bool = False, refresh_s: float = 300.0) -> str:
+                      pre: dict | None = None, stock: bool = False, refresh_s: float = 300.0,
+                      positions: dict | None = None, stop_pct: float = STOP_LOSS_PCT) -> str:
     """Write the three-section HTML report (take_action_report.py). Never raises: a report problem
     must not stop a trading session."""
     text = hold_text(now, stock) if stock else f"{hold_text(now)} | {hold_text(now, True)}"
     kinds = ("stock",) if stock else ("options", "stock") if mode.startswith("report") else ("options",)
     holds = {k: " · ".join(hold_now(now, x, k == "r3") for x in kinds) for k in ("ta", "r3")}
+    try:   # Management Action column: this session's positions, or (report window) the trading session's file
+        pos = positions if positions is not None else _session_positions(tickers, states, now, stop_pct)
+        for sym in tickers:
+            if sym in states:
+                states[sym]["mgmt_pos"] = pos.get(sym)
+    except Exception:
+        pass
     try:
         return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
                                                             holds=holds))
@@ -1717,6 +1799,9 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                 except Exception as e:
                     say(sym, "ERROR", f"evaluation failed: {e}")
 
+            if report_path:
+                write_positions(os.path.join(os.path.dirname(report_path) or ".", POSITIONS_FILE), tickers, states,
+                                now, getattr(broker, "stop_loss_pct", STOP_LOSS_PCT))
             if now.timestamp() - last_table >= table_every_s:
                 last_table = now.timestamp()
                 say("-", "REPORT", f"anchor: {eng.resolve_dynamic_anchor(now)['regime']}")
@@ -1730,7 +1815,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                         say("-", "REPORT", f"the --report window is updating {report_path}; this session's page "
                             f"goes to {target}")
                     if write_report_page(target, tickers, states, now, f"{mode} session".replace("_", " "),
-                                         stock=stock, refresh_s=table_every_s) and target == report_path:
+                                         stock=stock, refresh_s=table_every_s,
+                                         stop_pct=getattr(broker, "stop_loss_pct", STOP_LOSS_PCT)) and target == report_path:
                         report_mtime = _mtime(report_path)
             time.sleep(poll_s)
     except KeyboardInterrupt:
@@ -1870,8 +1956,9 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                 if now.timestamp() - last >= interval - 0.5:
                     last = now.timestamp()
                     refresh_info(tickers, states, now, info_at, say)
-                    if write_report_page(path, tickers, states, now, "report only (no trading)", pre,
-                                         refresh_s=interval):
+                    if write_report_page(path, tickers, states, now, "report only (no trading)", pre, refresh_s=interval,
+                                         positions=load_positions(os.path.join(os.path.dirname(path) or ".",
+                                                                               POSITIONS_FILE), now)):
                         if not said_at or now.timestamp() - said_at >= 300:   # console note at most every 5 min
                             said_at = now.timestamp()
                             say("-", "REPORT", f"updated {path} (every {interval:g} s)")
