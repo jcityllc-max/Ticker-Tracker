@@ -60,6 +60,39 @@ def _trig(row: dict, st: dict, side: str) -> str:
     return f"{'&gt;' if side == 'call' else '&lt;'} {_money(price)}{mark}"
 
 
+def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
+    """Under a call / put trigger, ONLY when that trigger is met (user's request): its Parabolic Climax
+    and the holding period in force now. Met = the engine says Buy for that side, a live lock on that
+    side, or a 3-Regime trigger on that side whose take-profit is not yet reached."""
+    holds = holds or {}
+    out = []
+    sig = row.get("signal_code")
+    t = next((x for x in reversed(_live_locks(st)) if x["side"] == side), None)
+    if sig == f"BUY_{side.upper()}" or t:
+        climax = t["climax"] if t else row[f"{side}_tp"]
+        out.append(f"↳ Parabolic Climax <b>{_money(climax)}</b>"
+                   + (f"<br>↳ Holding: {_e(holds['ta'])}" if holds.get("ta") else ""))
+    lk = st.get("r3lock")
+    if lk and lk["side"] == side and lk["status"] in ("ACTIVE", "REACHED"):
+        out.append(f"↳ 3-Regime triggered {lk['at']:%H:%M}: Parabolic Climax <b>{_money(lk['tp'])}</b>"
+                   + (" (reached, 2-min hold)" if lk["status"] == "REACHED" else "")
+                   + (f"<br>↳ Holding: {_e(holds['r3'])}" if holds.get("r3") else ""))
+    return "".join(f"<br><small class='th'>{x}</small>" for x in out)
+
+
+def _hold_only(st: dict, row: dict, side: str, holds: dict | None) -> str:
+    """Section 2: the climax is already in the cell; add only the holding period once triggered."""
+    holds = holds or {}
+    sig = row.get("signal_code")
+    lines = []
+    if (sig == f"BUY_{side.upper()}" or any(x["side"] == side for x in _live_locks(st))) and holds.get("ta"):
+        lines.append(f"Holding: {_e(holds['ta'])}")
+    lk = st.get("r3lock")
+    if lk and lk["side"] == side and lk["status"] in ("ACTIVE", "REACHED") and holds.get("r3"):
+        lines.append(f"3-Regime TP {_money(lk['tp'])} · Holding: {_e(holds['r3'])}")
+    return "".join(f"<br><small class='th'>{x}</small>" for x in lines)
+
+
 def _need(price, target, side) -> str:
     """'+1.20% to go' style distance from price to a level in the trade's direction."""
     if not price or target is None:
@@ -423,11 +456,11 @@ def _status(st: dict, now: datetime) -> str:
     return " | ".join(bits)
 
 
-def _section1(tickers, states, pre, now, hold_text) -> str:
+def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
-            "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;)", "Time Expectation (Execute / Abandon)", "Holding Period")
+            "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;) · Climax &amp; Holding once triggered", "Time Expectation (Execute / Abandon)")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
         st = states.get(sym) or {}
@@ -437,7 +470,7 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})</td>"
                        f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
-                       f"<td class='news'>{driver_cell(st, now)}</td><td colspan='5'></td></tr>")
+                       f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         status = _status(st, now)
@@ -456,17 +489,17 @@ def _section1(tickers, states, pre, now, hold_text) -> str:
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero gamma {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
-            f"<td>Call {_trig(row, st, 'call')}<br>Put {_trig(row, st, 'put')}</td>"
-            f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td>"
-            f"<td>{_e(hold_text)}</td></tr>")
+            f"<td>Call {_trig(row, st, 'call')}{trigger_hold(st, row, 'call', holds)}"
+            f"<br>Put {_trig(row, st, 'put')}{trigger_hold(st, row, 'put', holds)}</td>"
+            f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td></tr>")
     out.append("</table>")
     return "\n".join(out)
 
 
-def _section2(tickers, states, now, hold_text) -> str:
+def _section2(tickers, states, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Spot", "9:30 AM Session Anchor VWAP", "VWAP Variance vs Spot", "ADX Spot &amp; Directional Status",
             "Setup / Lock Status", "Call Execution Trigger &amp; Climax Exit", "Put Execution Trigger &amp; Climax Exit",
-            "Bottom Floor (projected low)", "Ceiling (projected high)", "Target Execution Window &amp; Holding Period")
+            "Bottom Floor (projected low)", "Ceiling (projected high)", "Target Execution Window")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
         st = states.get(sym) or {}
@@ -482,10 +515,10 @@ def _section2(tickers, states, now, hold_text) -> str:
             f"<td>{_money(vwap)}</td><td>{spot - vwap:+.2f} ({_pct(spot, vwap)}) "
             f"{'above' if spot >= vwap else 'below'}</td>"
             f"<td>{_e(d['adx_status'])}<br><small>{direction}</small></td><td>{lock_status(st, row, now)}</td>"
-            f"<td>{_trig(row, st, 'call')}<br><small>{_climax(row, st, 'call')}</small></td>"
-            f"<td>{_trig(row, st, 'put')}<br><small>{_climax(row, st, 'put')}</small></td>"
+            f"<td>{_trig(row, st, 'call')}<br><small>{_climax(row, st, 'call')}</small>{_hold_only(st, row, 'call', holds)}</td>"
+            f"<td>{_trig(row, st, 'put')}<br><small>{_climax(row, st, 'put')}</small>{_hold_only(st, row, 'put', holds)}</td>"
             f"<td>{_money(row['range_low'])}</td><td>{_money(row['range_high'])}</td>"
-            f"<td>{_e(a['execute_window'])}<br><small>{_e(hold_text)}</small></td></tr>")
+            f"<td>{_e(a['execute_window'])}</td></tr>")
     out.append("</table>")
     return "\n".join(out)
 
@@ -559,6 +592,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .news{min-width:220px;font-size:12px}.news a{color:#1d4f91;text-decoration:none}.earn{color:#b35c00}
 .note{font-size:12px;color:#5b6475;margin-top:18px}
 .zones{min-width:260px}
+.th{color:#1a5d2b}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
@@ -572,7 +606,7 @@ def _every(sec) -> str:
 
 
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
-                hold_text: str = "", refresh_s: int = REFRESH_S) -> str:
+                hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
     anchor = eng.resolve_dynamic_anchor(now)
@@ -585,9 +619,9 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
 data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
-{_section1(tickers, states, pre, now, hold_text)}
+{_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
-{_section2(tickers, states, now, hold_text)}
+{_section2(tickers, states, now, hold_text, holds)}
 <h2>3. Active Trigger Execution &amp; Parabolic Exit Summary</h2>
 {_section3(tickers, states, now, hold_text)}
 <h2>4. Options Flow: how contracts are shifting</h2>

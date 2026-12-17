@@ -704,6 +704,29 @@ ok("report: Robinhood earnings date and the 2 newest headlines in the driver col
    "Earnings in 1 day</b>: Thu Dec 10 (after the close)" in nw and "&lt;b&gt;rallies&lt;/b&gt;" in nw
    and "Reuters · " in nw and "Older story" in nw and "Oldest story" not in nw and "javascript:" not in nw
    and "Macro calendar: add FRED_API_KEY to .env" in nw, nw[nw.find("Earnings"):][:300] if "Earnings" in nw else nw[:200])
+# holding period moved under the trigger; shown only when that side's trigger is met (user's request)
+_H = {"ta": "options: Parabolic Climax or 15 min; stop -30%", "r3": "options: take-profit + 2 min; 15-min limit; stop -30%"}
+_rw = {"signal_code": "WAIT", "call_tp": 110.0, "put_tp": 90.0}
+_s0 = {"tracked": []}
+_s1 = {"tracked": [], "r3lock": {"side": "call", "tp": 112.5, "at": at(10, 5), "status": "ACTIVE"}}
+_s2 = {"tracked": [{"side": "put", "status": "ACTIVE", "climax": 91.0, "price": 95.0, "candle": at(10, 0)}]}
+ok("report: no trigger met -> no climax / holding under the triggers; header has no separate Holding Period column",
+   tar_.trigger_hold(_s0, _rw, "call", _H) == "" and tar_.trigger_hold(_s0, _rw, "put", _H) == ""
+   and tar_._hold_only(_s0, _rw, "call", _H) == ""
+   and "Holding Period" not in tar_.render_html(["X"], {"X": {"row": None}}, at(9, 0), pre={"X": {}}, holds=_H))
+ok("report: call trigger met (3-Regime) -> climax + holding under the CALL only; put lock -> under the PUT only",
+   "3-Regime triggered 10:05: Parabolic Climax <b>$112.50</b>" in tar_.trigger_hold(_s1, _rw, "call", _H)
+   and "15-min limit" in tar_.trigger_hold(_s1, _rw, "call", _H) and tar_.trigger_hold(_s1, _rw, "put", _H) == ""
+   and "Parabolic Climax <b>$91.00</b>" in tar_.trigger_hold(_s2, _rw, "put", _H)
+   and "Holding: options: Parabolic Climax or 15 min" in tar_.trigger_hold(_s2, _rw, "put", _H)
+   and tar_.trigger_hold(_s2, _rw, "call", _H) == ""
+   and "Holding:" in tar_.trigger_hold(_s0, dict(_rw, signal_code="BUY_CALL"), "call", _H))
+ok("hold_now: holding in force by entry time (options take action / 3-Regime / stock)",
+   tas.hold_now(at(10, 30), "options") == "options: Parabolic Climax or 15 min; stop -30%"
+   and tas.hold_now(at(11, 30), "options", True) == "options: take-profit + 2 min; 5-min limit; stop -30%"
+   and "profit floors from 09:50" in tas.hold_now(at(9, 40), "options", True)
+   and tas.hold_now(at(9, 40), "stock").startswith("stock: Parabolic Climax or 30 min; stop -5%; profit floors"))
+
 def broken(rh):
     rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
     rh.stocks.get_earnings = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
@@ -791,10 +814,10 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
-ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 13 columns",
+ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 12 columns (Holding Period moved under the triggers)",
    "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)" in nw
    and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
-   and nw.split("<h2>2.")[0].count("<th>") == 13 and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
+   and nw.split("<h2>2.")[0].count("<th>") == 12 and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
@@ -803,6 +826,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 133
+TOTAL = 136
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

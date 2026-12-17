@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `133/133 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `136/136 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -186,7 +186,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   climax until the new direction locks; a live lock -> "trigger locked" + its climax instead of
   Wait; an invalidated lock -> "Reversal Detected (Call -> Put)" + Wait, no climax; Wait only when
   no trigger is locked, and then shows the lean (side of VWAP) and both directions' projected
-  trigger + projected Parabolic Climax, marked "not locked" (user's request). `--report` (`run_report`) is report-only (`ReportBroker`
+  trigger + projected Parabolic Climax, marked "not locked" (user's request). HOLDING PERIOD (user's request): no separate
+  column; under each Call / Put trigger (section 1 `trigger_hold`, section 2 `_hold_only`) and ONLY when that
+  side's trigger is met (engine Buy for that side, a live lock on that side, or a 3-Regime `r3lock` on that
+  side not yet done): its Parabolic Climax and the holding period in force now (`hold_now` in the session:
+  options Take Action / 3-Regime / stock; report-only mode shows options | stock). Section 1 has 12 columns. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
   every 5 min before/after (user's request), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:

@@ -1053,13 +1053,34 @@ def hold_text(now: datetime, stock: bool = False) -> str:
             f"{max_hold_seconds(now) // 60} min; stop -30% on the option")
 
 
+def hold_now(now: datetime, kind: str, r3: bool = False) -> str:
+    """Short holding period in force for an entry made NOW (shown under a met trigger in the report)."""
+    if kind == "stock":
+        h = stock_hold(now)
+        base = (f"held to {STOCK_CLOSE:%H:%M}" if h["close_at"] else
+                f"{h['min_hold'] // 60}-{h['max_hold'] // 60} min (Climax after {h['min_hold'] // 60})" if h["min_hold"]
+                else f"Parabolic Climax or {h['max_hold'] // 60} min")
+        floors = ("; profit floors from 09:50" if now.time() < dtime(10, 0)
+                  else "; profit floors 15:30-15:57" if now.time() >= dtime(15, 30) else "")
+        return f"stock: {base}; stop -5%{floors}"
+    if r3:
+        m = r3_max_hold(now)
+        lim = (f"{m // 60}-min limit" if m else "no time limit; profit floors from 09:50" if now.time() < R3_EARLY_END
+               else "no time limit; sold by 15:58")
+        return f"options: take-profit + 2 min; {lim}; stop -30%"
+    return f"options: Parabolic Climax or {max_hold_seconds(now) // 60} min; stop -30%"
+
+
 def write_report_page(path: str, tickers: list[str], states: dict, now: datetime, mode: str,
                       pre: dict | None = None, stock: bool = False, refresh_s: float = 300.0) -> str:
     """Write the three-section HTML report (take_action_report.py). Never raises: a report problem
     must not stop a trading session."""
     text = hold_text(now, stock) if stock else f"{hold_text(now)} | {hold_text(now, True)}"
+    kinds = ("stock",) if stock else ("options", "stock") if mode.startswith("report") else ("options",)
+    holds = {k: " | ".join(hold_now(now, x, k == "r3") for x in kinds) for k in ("ta", "r3")}
     try:
-        return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s)))
+        return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
+                                                            holds=holds))
     except Exception as e:
         ex._log(f"report not written: {e}")
         return ""
