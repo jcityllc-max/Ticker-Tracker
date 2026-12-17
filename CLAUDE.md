@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `143/143 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `144/144 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -248,6 +248,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   % and hourly-ATR distance, rejections (last date), held / tests, today's tests (rej / broke),
   TESTING NOW. Backtest (Sep 21 - Dec 15 2026, 12 tickers): walls held on the next test 69% vs 73%
   for a random price at the same distance, so NO odds are shown. Information only, never a signal.
+  GAMMA MAP (user's request, `gamma_map_html`, `.gmap`, between the walls and the skew in the same column):
+  "▲ Squeeze up above call wall $x" / "▼ Squeeze down below put wall $y" (walls = options_flow.walls of the latest
+  chain snapshot: most OI + volume above / below spot), "IN PLAY" once spot is past a wall; "≈ Chop zone lo–hi" =
+  zero gamma ± `CHOP_PCT` 0.90% (the engine's own Gamma Flip Zone) with spot IN CHOP / above / below. Information
+  only, never a signal; not backtested (no option-chain history).
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show

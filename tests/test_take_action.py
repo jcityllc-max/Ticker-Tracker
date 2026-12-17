@@ -241,6 +241,13 @@ ok("flow: report row shows today / since open / last 15 min, premium, delta, hot
    "today <b>" in cells[0] and "since 09:36 <b>" in cells[0] and "last 15 min <b>" in cells[0]
    and "calls <b>$" in cells[1] and "+" in cells[2] and " sh" in cells[2] and "$100 C +1.3K" in cells[3]
    and "new positions" in cells[3] and "call wall $105" in cells[4] and "+4.0" in cells[5] and "Calls" in cells[6], cells)
+_gm = tar_.gamma_map_html(stf, {"live_spot": 101.0, "gamma": {"zero_gamma_level": 100.5}}, at(9, 55))
+_gm2 = tar_.gamma_map_html(stf, {"live_spot": 106.0, "gamma": {"zero_gamma_level": 100.5}}, at(9, 55))
+ok("gamma map under the walls: squeeze up above the call wall, squeeze down below the put wall, chop zone = zero gamma +/-0.9%",
+   "Squeeze up</b> above call wall <b>$105.00</b>" in _gm and "Squeeze down</b> below put wall <b>$95.00</b>" in _gm
+   and "Chop zone</b> $99.60–$101.40" in _gm and "IN CHOP" in _gm and "IN PLAY" not in _gm
+   and "IN PLAY" in _gm2 and "spot above" in _gm2
+   and "waiting for the option chain" in tar_.gamma_map_html(tas.new_state(), {"live_spot": 1.0, "gamma": {}}, at(9, 55)), (_gm, _gm2))
 stl2 = tas.new_state()
 of.update_flow(stl2, ch(100.0, 100.0, 50.0), 100.0, at(13, 0))
 ok("flow: a late start says so; nothing before 9:30", of.summary(stl2, None)["open"]["late"]
@@ -871,7 +878,8 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
 ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 12 columns (Holding Period moved under the triggers)",
-   "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)" in nw
+   "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)" in nw
+   and "class='gmap'" in nw
    and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
    and nw.split("<h2>2.")[0].count("<th>") == 12 and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
@@ -882,6 +890,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 143
+TOTAL = 144
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

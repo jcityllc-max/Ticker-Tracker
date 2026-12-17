@@ -205,6 +205,39 @@ def pcr_html(st: dict) -> str:
     return "<div class='pcr'>" + "<br>".join(out) + "</div>"
 
 
+CHOP_PCT = 0.90   # the engine's own "Gamma Flip Zone": spot within 0.90% of the zero-gamma level
+
+
+def gamma_map_html(st: dict, row: dict | None, now: datetime) -> str:
+    """Under the Supply / Demand Walls (user's request): where an upward squeeze triggers (above the call
+    wall), where a downward squeeze triggers (below the put wall), and the chop zone around zero gamma
+    (zero gamma +/- CHOP_PCT, the engine's Gamma Flip Zone). Information only, never a signal."""
+    if not row:
+        return ""
+    spot = row["live_spot"]
+    fs = oflow.summary(st, now)
+    w = (fs or {}).get("walls") or {}
+    out = []
+    cw, pw = w.get("call"), w.get("put")
+    if cw:
+        hit = spot is not None and spot > cw
+        out.append(f"<b class='callt'>▲ Squeeze up</b> above call wall <b>{_money(cw)}</b> {_pct(cw, spot)}"
+                   + (" · <b>IN PLAY</b>" if hit else ""))
+    if pw:
+        hit = spot is not None and spot < pw
+        out.append(f"<b class='putt'>▼ Squeeze down</b> below put wall <b>{_money(pw)}</b> {_pct(pw, spot)}"
+                   + (" · <b>IN PLAY</b>" if hit else ""))
+    if not (cw or pw):
+        out.append("<span class='muted'>call / put walls: waiting for the option chain</span>")
+    zg = (row.get("gamma") or {}).get("zero_gamma_level")
+    if zg and fs:
+        lo, hi = zg * (1 - CHOP_PCT / 100), zg * (1 + CHOP_PCT / 100)
+        where = ("spot <b>IN CHOP</b>" if spot is not None and lo <= spot <= hi
+                 else "spot above" if spot is not None and spot > hi else "spot below")
+        out.append(f"≈ <b>Chop zone</b> {_money(lo)}–{_money(hi)} <small>(zero γ {_money(zg)} ±{CHOP_PCT:.1f}%)</small> · {where}")
+    return "<div class='gmap'>" + "<br>".join(out) + "</div>"
+
+
 def skew_html(st: dict) -> str:
     """Directional Skew column (user's request, trimmed): the lean and one line of changes since
     the opening bell."""
@@ -482,7 +515,7 @@ def _status(st: dict, now: datetime) -> str:
 
 def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
-            "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+) &amp; Directional Skew (since open)",
+            "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Trigger Spot Price (Call &gt; / Put &lt;) · Climax &amp; Holding once triggered", "Time Expectation (Execute / Abandon)")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
@@ -511,7 +544,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='zones'>{walls_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero γ {_money(g['zero_gamma_level'])} "
             f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
@@ -627,6 +660,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
+.gmap{margin-top:2pt;padding-top:2pt;border-top:1px dotted #c5cbd6;font-size:8.5pt}
 .dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
@@ -679,6 +713,10 @@ data feed Robinhood does not provide. Supply / demand walls: the nearest hourly 
 price that has been tested and rejected 2+ times in the last ~3 months since it was last broken (zone = ±0.25 hourly
 ATR; a close beyond it breaks it); today's tests are counted on 5-minute candles. In a 3-month backtest walls held on
 the next test about as often as any price level at the same distance, so no odds are shown.
+Gamma map (under the walls): call wall / put wall = strike with the most open interest + volume above / below spot
+(nearest expiry); above the call wall dealers who sold those calls must buy shares (upward squeeze), below the put wall
+they must sell (downward squeeze); chop zone = zero gamma ±0.9% (the engine's Gamma Flip Zone), where price tends to
+chop. Information only, never used for signals.
 Hold (under a met trigger, for a buy made now): opt = options, stk = stock; "15m" = Climax or 15 min; "TP+2m" = 3-Regime
 take-profit then 2 more minutes; "3-6m" = stock held 3 min, then Climax, out at 6 min; stops always apply (options -30%,
 stock -5%); profit floors from 09:50 for buys made 09:33-09:59 (and stock 15:30-15:57).
