@@ -8,7 +8,7 @@ Run from a terminal against a commands file:
     python3 scripts/robinhood_executor.py --setup-phone              # create the private ntfy topics for phone approvals
     python3 scripts/robinhood_executor.py --check-live               # login + account + phone round trip, NO orders
     python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on your phone
-    python3 scripts/robinhood_executor.py --report       # report page every 30 s in market hours (5 min outside), 9:15 AM-5 PM ET, NO orders
+    python3 scripts/robinhood_executor.py --report       # report page every 30 s in market hours (5 min outside), 8:30 AM-5 PM ET, NO orders
     python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # starter-rules paper trading (ADX/VWAP/EMA/volume), NO orders
     python3 scripts/robinhood_executor.py --paper            # paper trading from a commands file, NO orders
     python3 scripts/robinhood_executor.py --live             # places real orders
@@ -1148,7 +1148,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", action="store_true",
                         help="report only, NO orders: three-section Take Action report as a web page, rewritten every "
                              "--report-active seconds during market hours and every --report-every minutes before/after, from "
-                             "9:15 AM to 5:00 PM ET on weekdays (watchlist or --tickers)")
+                             "8:30 AM to 5:00 PM ET on weekdays (watchlist or --tickers)")
     parser.add_argument("--report-every", type=float, default=5.0,
                         help="--report: minutes between updates before 9:30 and after 16:00 (default 5)")
     parser.add_argument("--report-active", type=float, default=30.0,

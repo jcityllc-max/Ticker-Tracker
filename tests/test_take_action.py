@@ -655,14 +655,14 @@ def run_report_sim(mkt, start, patch=None, **kw):
         tas.time, ex._now, ex.rh, tas.report.write_report = real_time, real_now, real_rh, real_write
     return pages, lines, calls, path
 
-pages, rlines, rcalls, rpath = run_report_sim(up, at(9, 0), days=1)
+pages, rlines, rcalls, rpath = run_report_sim(up, at(8, 0), days=1)
 times = [t for t, _ in pages]
 inside = [t for t in times if at(9, 30) <= t < at(16, 0)]
 gap = lambda ts: [(b - a).total_seconds() for a, b in zip(ts, ts[1:])]
 pre_t = [t for t in times if t < at(9, 30)]
 post_t = [t for t in times if at(16, 0) <= t <= at(16, 59, 59)]
-ok("report: written 9:15-17:00 ET only; every 30 s during market hours, every 5 min before 9:30 and after 16:00",
-   times and times[0] == at(9, 15) and max(times) <= at(17, 0, 30)
+ok("report: written 8:30-17:00 ET only; every 30 s during market hours, every 5 min before 9:30 and after 16:00",
+   times and times[0] == at(8, 30) and max(times) <= at(17, 0, 30)
    and all(29 <= g <= 46 for g in gap(inside)) and len(inside) >= 700
    and all(299 <= g <= 316 for g in gap(pre_t)) and all(299 <= g <= 316 for g in gap(post_t)) and len(post_t) >= 10,
    (times[:3], inside[:3], post_t[:3], len(inside), len(post_t)))
@@ -671,7 +671,7 @@ ok("report: the page reloads itself every 30 s in market hours, every 5 min outs
    and all("1. Automated Take Action Report Summary" in p and "2. Live 0DTE Multi-Asset Scalp Matrix" in p
            and "3. Active Trigger Execution" in p for _, p in pages))
 ok("report: console notes 'updated' at most every 5 min (not every 30 s)",
-   0 < sum("updated" in l for l in rlines) <= 100, sum("updated" in l for l in rlines))
+   0 < sum("updated" in l for l in rlines) <= 104, sum("updated" in l for l in rlines))
 first = pages[0][1]
 ok("report: before 9:30 shows prior close and pre-market price, engine not yet running",
    "pre-market" in first and "$400.00" in first and "Buy Call" not in first, first[first.find("<table>"):][:600])
@@ -751,6 +751,20 @@ ok("report: under the spot price, one line each - live session VWAP, SMA 10d / 5
    "VWAP (session, live) <b>$" in nw and "<div class='sx'>SMA 10d <b>$" in nw and "last breached" in nw
    and "SMA 200d: n/a" in nw and "Session VWAP (accumulated from 9:30, live)" in nw,
    re.sub(r"<[^>]+>", " | ", nw[nw.find("VWAP (session"):])[:400])
+
+# trading engine never starts before 9:25 AM ET; report window from 8:30 (user's request)
+_sw, _sl, _sc = run_session(up, at(9, 0))
+_wl = [l for l in _sl if " WAITING " in l]
+ok("engine: started at 9:00 -> waits until 9:25 before logging in / trading; report window opens at 8:30",
+   _wl and "trading engine starts at 09:25" in _wl[0] and tas.ENGINE_START == tas.dtime(9, 25)
+   and tas.REPORT_START == tas.dtime(8, 30) and not any(l[:5] < "09:25" and " ENTRY" in l for l in _sl), _wl[:1])
+_tmp = tempfile.mkdtemp()
+_rp = os.path.join(_tmp, "report.html")
+ok("report file: a session writes report.html unless a --report window updated it in the last 2 min",
+   tas.session_report_target(_rp, None) == _rp
+   and (open(_rp, "w").write("x") or True)
+   and tas.session_report_target(_rp, None).endswith("session_report.html")
+   and tas.session_report_target(_rp, os.path.getmtime(_rp)) == _rp)
 
 def broken(rh):
     rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
@@ -851,6 +865,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 139
+TOTAL = 141
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

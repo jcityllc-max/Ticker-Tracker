@@ -35,7 +35,7 @@ python3 scripts/robinhood_executor.py --check-live       # login + account + pho
 python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on the phone
 python3 scripts/robinhood_executor.py --paper --take-action --stock --tickers TSLA   # STOCK mode: shares on call signals, NO orders
 python3 scripts/robinhood_executor.py --live --take-action --stock --tickers TSLA    # STOCK mode, REAL share orders
-python3 scripts/robinhood_executor.py --report           # REPORT page (logs/report.html) every 30 s 9:30-16:00, every 5 min 9:15-9:30 / 16:00-17:00 ET weekdays, NO orders
+python3 scripts/robinhood_executor.py --report           # REPORT page (logs/report.html) every 30 s 9:30-16:00, every 5 min 8:30-9:30 / 16:00-17:00 ET weekdays, NO orders
 python3 scripts/robinhood_executor.py --report --tickers TSLA META --report-every 5 --no-browser
 python3 scripts/robinhood_executor.py --paper --watch TSLA SPY   # signal-driven paper trading, NO orders
 python3 scripts/robinhood_executor.py --paper --watch TSLA --nearest-expiry --max-hold 600 --max-trades 3
@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `139/139 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `141/141 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -199,12 +199,15 @@ days and take several minutes; run them in the background. Add a test to the fak
   5-min candles + spot) and the SMA level then. Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
-  every 5 min before/after (user's request), runs 9:15-17:00 ET on weekdays, every day until Ctrl+C:
+  every 5 min before/after (user's request), runs 8:30-17:00 ET on weekdays (`REPORT_START`, user's request), every day until Ctrl+C:
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session (started late or after the close, `catch_up` first replays today's completed candles
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
   last session values + after-hours price after 16:00. Paper/live sessions also write
-  `logs/report.html` every `table_every_s`; a report failure must never stop a session.
+  `logs/report.html` every `table_every_s` - unless a separate `--report` window rewrote it in the last 2 min, then
+  `logs/session_report.html` (`session_report_target`, so the two never overwrite each other); a report failure
+  must never stop a session. TRADING ENGINE START (user's rule): a paper / live session started before
+  `ENGINE_START` 9:25 ET waits (no login, no trading) until 9:25.
   Put/Call block (user's format; `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
   (`.pcr`), one line: `puts/calls = ratio · last check <previous reading> · from open <change>` on
   today's volume of the fetched chain (nearest expiry, strikes within `CHAIN_STRIKE_PCT`, refreshed

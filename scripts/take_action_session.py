@@ -1069,6 +1069,23 @@ def hold_text(now: datetime, stock: bool = False) -> str:
             f"{max_hold_seconds(now) // 60} min; stop -30% on the option")
 
 
+def _mtime(path: str) -> float | None:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return None
+
+
+def session_report_target(path: str, own_mtime: float | None, fresh_s: float = 120.0) -> str:
+    """Where a paper / live session writes its page: the shared report.html, unless a separate
+    --report window rewrote it in the last `fresh_s` seconds (then logs/session_report.html, so the
+    two never overwrite each other)."""
+    m = _mtime(path)
+    if m is not None and m != own_mtime and 0 <= time.time() - m < fresh_s:
+        return os.path.join(os.path.dirname(path) or ".", "session_report.html")
+    return path
+
+
 def hold_now(now: datetime, kind: str, r3: bool = False) -> str:
     """Short holding period in force for an entry made NOW (shown under a met trigger in the report)."""
     if kind == "stock":
@@ -1598,6 +1615,17 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         f"{ANCHOR_BLOCK[1]:%H:%M} | {exits}")
     broker.stop_loss_pct = stop_loss_pct
     broker.stock_stop_pct = stock_stop_loss_pct
+    now = ex._now()
+    if now.weekday() < 5 and now.time() < ENGINE_START:   # user's rule: the engine starts at 9:25 AM ET
+        say("-", "WAITING", f"trading engine starts at {ENGINE_START:%H:%M} ET (started {now:%H:%M}); "
+            f"run --report for the page from {REPORT_START:%H:%M}")
+        try:
+            while ex._now().time() < ENGINE_START:
+                time.sleep(min(30.0, max(1.0, poll_s)))
+        except KeyboardInterrupt:
+            say("-", "STOPPED", "interrupted by user before the engine started")
+            log_f.close()
+            return {"trades": [], "stopped": "before start"}
     ex.ensure_login()
     if live:
         acct = account_snapshot()
@@ -1614,6 +1642,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
     short_data: set[str] = set()
     waiting_announced = False
     last_table = 0.0
+    report_mtime, report_moved = None, False
     info_at: dict = {}
     try:
         while True:
@@ -1674,8 +1703,14 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     out("    " + table_line(sym, states[sym], now))
                 if report_path:
                     refresh_info(tickers, states, now, info_at, say)
-                    write_report_page(report_path, tickers, states, now, f"{mode} session".replace("_", " "),
-                                      stock=stock, refresh_s=table_every_s)
+                    target = session_report_target(report_path, report_mtime)
+                    if target != report_path and not report_moved:
+                        report_moved = True
+                        say("-", "REPORT", f"the --report window is updating {report_path}; this session's page "
+                            f"goes to {target}")
+                    if write_report_page(target, tickers, states, now, f"{mode} session".replace("_", " "),
+                                         stock=stock, refresh_s=table_every_s) and target == report_path:
+                        report_mtime = _mtime(report_path)
             time.sleep(poll_s)
     except KeyboardInterrupt:
         say("-", "STOPPED", "interrupted by user")
@@ -1716,7 +1751,8 @@ def catch_up(sym: str, st: dict, bars: list[dict], daily: dict, now: datetime, b
 
 
 REPORT_ACTIVE_S = 30.0     # report page rewritten every 30 s during market hours (user's request)
-REPORT_START = dtime(9, 15)
+REPORT_START = dtime(8, 30)   # visible report from 8:30 AM ET (user's request)
+ENGINE_START = dtime(9, 25)   # the trading engine never starts before 9:25 AM ET (user's request)
 REPORT_END = dtime(17, 0)
 
 
