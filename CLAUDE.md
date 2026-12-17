@@ -195,12 +195,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   side not yet done): its Parabolic Climax and the holding period in force now (`hold_now` in the session:
   options Take Action / 3-Regime / stock; report-only mode shows both), kept SHORT (user's request): "↳ Climax $x · hold
   opt 15m · stk 30m", "↳ 3-Regime 09:39: TP $x · hold opt TP+2m · stk 30m"; stops and profit floors are in the footer. Section 1 has 12 columns. UNDER THE
-  SPOT PRICE (user's request, `spot_extras`, `.sx`, one line each): the session VWAP (accumulated from the 9:30
+  SPOT PRICE (user's request, `spot_extras`): one `.sx` line with the session VWAP (accumulated from the 9:30
   open, live - the user asked for this; section 2's header now says so) and the 10 / 50 / 200-DAY SMAs
   (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a
   day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
   high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
-  5-min candles + spot) and the SMA level then. Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
+  5-min candles + spot) and the SMA level then; each SMA in its own small cell side by side (`.smat`, user's
+  request to save width): "SMA 10d / $x ▲ / breached Nov 25 / @ $y". Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
   every 5 min before/after (user's request), runs 8:30-17:00 ET on weekdays (`REPORT_START`, user's request), every day until Ctrl+C:
