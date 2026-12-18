@@ -796,7 +796,7 @@ _vl = vp_.pace(_hh, [dict(b, volume=50000.0) for b in _vb[:3]], at(9, 30).date()
 _vh = tar_.volume_html({"hist_h": _hh, "bars": _vb}, {"dmx": {"dmx_score": 45, "dmx_tier": "Bullish"}}, at(10, 46))
 ok("volume since open: 2.25M by 10:45 vs usual 1.25M (1 full hour + a quarter) = HIGH 1.80x; early thin volume = LOW; DMX shown",
    _vp["vol"] == 2.25e6 and abs(_vp["usual"] - 1.25e6) < 1 and _vp["label"] == "HIGH" and _vp["at"] == at(10, 45)
-   and _vl["label"] == "LOW" and "Volume since open 2.25M" in _vh and "HIGH</span> 1.80x usual by 10:45" in _vh
+   and _vl["label"] == "LOW" and "Volume since open 2.25M" in _vh and "Volume since open 2.25M<br>" in _vh and "HIGH</span> 1.80x usual by 10:45" in _vh
    and "DMX +45 Bullish" in _vh and vp_.pace(_hh, [], at(9, 30).date()) is None
    and "waiting for the first 5-min candle" in tar_.volume_html({}, {"dmx": {}}, at(9, 31)), (_vp, _vl, _vh))
 

@@ -211,8 +211,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
   high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
   5-min candles + spot) and the SMA level then; each SMA in its own small cell, stacked top to bottom (`.smat`, 11.5pt - user asked 45% bigger; user's
-  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Under the SMAs, bold, 6pt down
-  (user's request, `volume_html`, `.volx`, `scripts/volume_pace.py`): "Volume since open 2.25M · HIGH 1.80x usual by
+  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Under the SMAs, bold, 8pt down, in its own
+  bordered box 15% wider than the SMA box (user's request; `.spotbox` inline-block + `.volx` `width:0;min-width:115%`;
+  `volume_html`, `scripts/volume_pace.py`), three lines: "Volume since open 2.25M" / "HIGH 1.80x usual by
   10:45" (today's completed 5-min candles vs the average volume from 9:30 to the same time over the last 20 sessions of
   hourly candles, the current hour pro rata; >= 1.2x HIGH, <= 0.8x LOW, else FLAT) and "DMX +45 Bullish". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every

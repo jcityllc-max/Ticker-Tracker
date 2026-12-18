@@ -88,7 +88,8 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
         arrow = {"above": " ▲", "below": " ▼"}.get(x["side"], "")
         cells.append(f"<tr><td>SMA {x['n']}d <b>{_money(x['sma'])}</b>{arrow}"
                      f"<br><small>breached {when}{at_px}</small></td></tr>")
-    return out + f"<table class='smat'>{''.join(cells)}</table>" + volume_html(st, row, now)
+    # the volume box sits under the SMAs, 15% wider than the SMA box (user's request)
+    return out + f"<div class='spotbox'><table class='smat'>{''.join(cells)}</table>{volume_html(st, row, now)}</div>"
 
 
 def volume_html(st: dict, row: dict | None, now: datetime) -> str:
@@ -105,7 +106,7 @@ def volume_html(st: dict, row: dict | None, now: datetime) -> str:
         vol = f"Volume since open {vp.fmt(p['vol'])} · usual not known yet"
     else:
         cls = {"HIGH": "green", "LOW": "red", "FLAT": "gray"}[p["label"]]
-        vol = (f"Volume since open {vp.fmt(p['vol'])} · <span class='{cls}'>{p['label']}</span> "
+        vol = (f"Volume since open {vp.fmt(p['vol'])}<br><span class='{cls}'>{p['label']}</span> "
                f"{p['ratio']:.2f}x usual by {p['at']:%H:%M}")
     return f"<div class='volx'>{vol}" + (f"<br>{dmx}" if dmx else "") + "</div>"
 
@@ -712,7 +713,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .zones{min-width:260px}
 .th{color:#1a5d2b}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
-.volx{margin-top:6pt;font-weight:700;font-size:10.5pt;white-space:nowrap}
+.spotbox{display:inline-block}
+.volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
 .volx .green{color:#138a36}.volx .red{color:#c62828}.volx .gray{color:#7d8590}
 .smat{border-collapse:collapse;margin-top:4pt;width:auto}
 .smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
