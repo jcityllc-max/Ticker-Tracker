@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `147/147 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `148/148 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -211,7 +211,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
   high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
   5-min candles + spot) and the SMA level then; each SMA in its own small cell, stacked top to bottom (`.smat`, 11.5pt - user asked 45% bigger; user's
-  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
+  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Under the SMAs, bold, 6pt down
+  (user's request, `volume_html`, `.volx`, `scripts/volume_pace.py`): "Volume since open 2.25M · HIGH 1.80x usual by
+  10:45" (today's completed 5-min candles vs the average volume from 9:30 to the same time over the last 20 sessions of
+  hourly candles, the current hour pro rata; >= 1.2x HIGH, <= 0.8x LOW, else FLAT) and "DMX +45 Bullish". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
   every 5 min before/after (user's request), runs 8:30-17:00 ET on weekdays (`REPORT_START`, user's request), every day until Ctrl+C:

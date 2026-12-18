@@ -787,6 +787,19 @@ ok("management action: the trading session writes its open positions each poll; 
    list(_lp1) == ["TSLA"] and _lp1["TSLA"][0].startswith("HOLDING 1 sh TSLA") and _lp2 == {}
    and _rs["TSLA"]["mgmt_pos"] == _lp1["TSLA"] and tas.load_positions(_pp + "x", at(9, 56)) == {}, (_lp1, _lp2))
 
+# volume since the opening bell vs the usual by this time of day, and DMX, under the SMAs (user's request)
+import volume_pace as vp_
+_hh = [{"t": at(10, 30) - timedelta(days=k, hours=1) + timedelta(hours=h), "volume": 1e6} for k in range(1, 26) for h in range(7)]
+_vb = [{"t": at(9, 30) + timedelta(minutes=5 * i), "volume": 150000.0} for i in range(15)]
+_vp = vp_.pace(_hh, _vb, at(9, 30).date())
+_vl = vp_.pace(_hh, [dict(b, volume=50000.0) for b in _vb[:3]], at(9, 30).date())   # 150K by 9:45 vs usual 250K
+_vh = tar_.volume_html({"hist_h": _hh, "bars": _vb}, {"dmx": {"dmx_score": 45, "dmx_tier": "Bullish"}}, at(10, 46))
+ok("volume since open: 2.25M by 10:45 vs usual 1.25M (1 full hour + a quarter) = HIGH 1.80x; early thin volume = LOW; DMX shown",
+   _vp["vol"] == 2.25e6 and abs(_vp["usual"] - 1.25e6) < 1 and _vp["label"] == "HIGH" and _vp["at"] == at(10, 45)
+   and _vl["label"] == "LOW" and "Volume since open 2.25M" in _vh and "HIGH</span> 1.80x usual by 10:45" in _vh
+   and "DMX +45 Bullish" in _vh and vp_.pace(_hh, [], at(9, 30).date()) is None
+   and "waiting for the first 5-min candle" in tar_.volume_html({}, {"dmx": {}}, at(9, 31)), (_vp, _vl, _vh))
+
 # 10 / 50 / 200-day SMAs under the spot price, each with the date it was last breached (intraday touch)
 import smas as sm_
 from datetime import date as _date
@@ -928,6 +941,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 147
+TOTAL = 148
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

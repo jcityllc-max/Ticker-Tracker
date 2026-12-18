@@ -22,6 +22,7 @@ import take_action_engine as eng
 import options_flow as oflow
 import walls
 import smas
+import volume_pace as vp
 import skew
 
 REFRESH_S = 300
@@ -87,7 +88,26 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
         arrow = {"above": " ▲", "below": " ▼"}.get(x["side"], "")
         cells.append(f"<tr><td>SMA {x['n']}d <b>{_money(x['sma'])}</b>{arrow}"
                      f"<br><small>breached {when}{at_px}</small></td></tr>")
-    return out + f"<table class='smat'>{''.join(cells)}</table>"
+    return out + f"<table class='smat'>{''.join(cells)}</table>" + volume_html(st, row, now)
+
+
+def volume_html(st: dict, row: dict | None, now: datetime) -> str:
+    """Under the SMAs, in bold, a few points down (user's request): volume traded since the opening bell, HIGH /
+    LOW / FLAT against the usual volume by this time of day (last 20 sessions), and the DMX value."""
+    if not row:
+        return ""
+    p = vp.pace(st.get("hist_h"), st.get("bars"), now.date())
+    d = row.get("dmx") or {}
+    dmx = f"DMX {d['dmx_score']:+d} {_e(d.get('dmx_tier', ''))}" if d.get("dmx_score") is not None else ""
+    if not p:
+        vol = "Volume since open: waiting for the first 5-min candle"
+    elif p["label"] is None:
+        vol = f"Volume since open {vp.fmt(p['vol'])} · usual not known yet"
+    else:
+        cls = {"HIGH": "green", "LOW": "red", "FLAT": "gray"}[p["label"]]
+        vol = (f"Volume since open {vp.fmt(p['vol'])} · <span class='{cls}'>{p['label']}</span> "
+               f"{p['ratio']:.2f}x usual by {p['at']:%H:%M}")
+    return f"<div class='volx'>{vol}" + (f"<br>{dmx}" if dmx else "") + "</div>"
 
 
 def trigger_hold(st: dict, row: dict, side: str, holds: dict | None) -> str:
@@ -692,6 +712,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .zones{min-width:260px}
 .th{color:#1a5d2b}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
+.volx{margin-top:6pt;font-weight:700;font-size:10.5pt;white-space:nowrap}
+.volx .green{color:#138a36}.volx .red{color:#c62828}.volx .gray{color:#7d8590}
 .smat{border-collapse:collapse;margin-top:4pt;width:auto}
 .smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}

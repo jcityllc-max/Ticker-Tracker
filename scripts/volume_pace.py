@@ -1,0 +1,51 @@
+"""Volume traded since the opening bell vs the usual volume by the same time of day (user's request).
+
+Usual = average, over the last LOOKBACK_DAYS sessions of hourly candles, of the volume traded from 9:30
+up to the same clock time (the hour that time falls in counted pro rata). Pure: no network.
+"""
+from datetime import datetime, time, timedelta
+
+OPEN, CLOSE = time(9, 30), time(16, 0)
+LOOKBACK_DAYS = 20
+HIGH, LOW = 1.2, 0.8          # ratio to usual: >= 1.2 HIGH, <= 0.8 LOW, otherwise FLAT (normal)
+
+
+def usual_by(hist_h: list[dict], t: time, days: int = LOOKBACK_DAYS) -> float | None:
+    by_day: dict = {}
+    for b in hist_h or []:
+        by_day.setdefault(b["t"].date(), []).append(b)
+    vals = []
+    for d in sorted(by_day)[-days:]:
+        bars = by_day[d]
+        tz = bars[0]["t"].tzinfo
+        cut, close = datetime.combine(d, t, tzinfo=tz), datetime.combine(d, CLOSE, tzinfo=tz)
+        tot = 0.0
+        for b in bars:
+            start = b["t"]
+            end = min(start + timedelta(hours=1), close)
+            if end <= start:
+                continue
+            if end <= cut:
+                tot += b["volume"]
+            elif start < cut:
+                tot += b["volume"] * (cut - start).total_seconds() / (end - start).total_seconds()
+        if tot > 0:
+            vals.append(tot)
+    return sum(vals) / len(vals) if vals else None
+
+
+def pace(hist_h: list[dict], bars: list[dict], today) -> dict | None:
+    """{vol, usual, ratio, label, at} for today's completed 5-min candles, or None before the first one."""
+    tb = [b for b in bars or [] if b["t"].date() == today]
+    if not tb:
+        return None
+    at = tb[-1]["t"] + timedelta(minutes=5)
+    vol = sum(b["volume"] for b in tb)
+    usual = usual_by(hist_h, at.time())
+    ratio = vol / usual if usual else None
+    label = None if ratio is None else "HIGH" if ratio >= HIGH else "LOW" if ratio <= LOW else "FLAT"
+    return {"vol": vol, "usual": usual, "ratio": ratio, "label": label, "at": at}
+
+
+def fmt(v: float) -> str:
+    return f"{v / 1e9:.2f}B" if v >= 1e9 else f"{v / 1e6:.2f}M" if v >= 1e6 else f"{v / 1e3:.1f}K" if v >= 1e3 else f"{v:.0f}"
