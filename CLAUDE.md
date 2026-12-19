@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `151/151 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `152/152 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -270,7 +270,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
   least, fetched strikes only (+/- CHAIN_STRIKE_PCT); nearest expiry): dealer pin shown from `PIN_FROM` 15:30; max pain
-  only while spot is within `MAX_PAIN_PCT` 2% of it. Information only, never a signal; not backtested.
+  in the first hour 9:30-10:30 and from 15:30 (`MAX_PAIN_WINDOWS`), only while spot is within `MAX_PAIN_PCT` 2% of it;
+  from `PIN_ALWAYS_FROM` 15:56 both are shown whatever the distance (also after the close). Information only, never a signal; not backtested.
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show

@@ -292,11 +292,14 @@ CHOP_PCT = 0.90   # the engine's own "Gamma Flip Zone": spot within 0.90% of the
 
 PIN_FROM = dtime(15, 30)    # dealer pin shown from 3:30 PM (user's request)
 MAX_PAIN_PCT = 2.0          # max pain shown only while spot is within 2% of it (user's request)
+MAX_PAIN_WINDOWS = ((dtime(9, 30), dtime(10, 30)), (dtime(15, 30), dtime(23, 59)))   # first hour + from 3:30 PM
+PIN_ALWAYS_FROM = dtime(15, 56)   # from 3:56 PM both stay shown, max pain whatever the distance (user's request)
 
 
 def pin_html(st: dict, spot: float | None, now: datetime) -> str:
-    """Under the session high / low (user's request): the dealer pin from 15:30, and max pain only while
-    spot is within MAX_PAIN_PCT of it. Nearest expiry's chain; information only, never a signal."""
+    """Under the session high / low (user's request): the dealer pin from 15:30; max pain in the first hour
+    (9:30-10:30) and from 15:30, only while spot is within MAX_PAIN_PCT of it; from 15:56 both are shown
+    whatever the distance. Nearest expiry's chain; information only, never a signal."""
     fs = oflow.summary(st, now)
     if not fs or spot is None:
         return ""
@@ -305,7 +308,9 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     if pin and now.time() >= PIN_FROM:
         out.append(f"📌 Dealer pin <b>{_money(pin)}</b> {_pct(pin, spot)}")
     mp = fs.get("max_pain")
-    if mp and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT:
+    t = now.time()
+    in_window = any(a <= t <= b for a, b in MAX_PAIN_WINDOWS)
+    if mp and (t >= PIN_ALWAYS_FROM or (in_window and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT)):
         out.append(f"Max pain <b>{_money(mp)}</b> {_pct(mp, spot)}")
     return "".join(f"<div class='pin'>{l}</div>" for l in out)
 

@@ -815,11 +815,16 @@ _psnap = of_.snapshot(_prow, 102.0, at(15, 0))
 _mp = of_.max_pain(_psnap)
 _brute = min([90.0, 95.0, 100.0, 105.0, 110.0], key=lambda x: sum(r["oi"] * (max(0, x - r["strike"]) if r["type"] == "call" else max(0, r["strike"] - x)) for r in _prow))
 _pst = {"flow": {"day": at(9, 30).date(), "open": None, "snaps": [_psnap]}}
-_p1, _p2 = tar_.pin_html(_pst, 102.0, at(15, 29)), tar_.pin_html(_pst, 102.0, at(15, 31))
+_p1, _p2 = tar_.pin_html(_pst, 102.0, at(10, 0)), tar_.pin_html(_pst, 102.0, at(15, 31))
 _p3 = tar_.pin_html(_pst, 80.0, at(15, 31))
 ok("dealer pin = most gamma x OI strike, shown from 15:30; max pain only within 2% of spot",
    of_.dealer_pin(_psnap) == 105.0 and _mp == _brute == 100.0 and "Dealer pin" not in _p1 and "Max pain <b>$100.00" in _p1
    and "Dealer pin <b>$105.00" in _p2 and "Max pain" not in _p3 and "Dealer pin" in _p3, (_mp, _p1, _p2, _p3))
+ok("max pain only 9:30-10:30 and from 15:30 (within 2%); from 15:56 both shown whatever the distance",
+   "Max pain" in tar_.pin_html(_pst, 102.0, at(10, 15)) and "Max pain" not in tar_.pin_html(_pst, 102.0, at(10, 45))
+   and "Max pain" not in tar_.pin_html(_pst, 102.0, at(15, 29)) and "Max pain" in tar_.pin_html(_pst, 102.0, at(15, 31))
+   and "Max pain" in tar_.pin_html(_pst, 80.0, at(15, 56)) and "Dealer pin" in tar_.pin_html(_pst, 80.0, at(16, 30))
+   and "Max pain" in tar_.pin_html(_pst, 80.0, at(16, 30)))
 ok("live spot: % and dollar change vs prior close", tar_._chg(375.2, 373.7) == "+0.40% · +$1.50"
    and tar_._chg(370.0, 373.7) == "-0.99% · -$3.70" and tar_._chg(None, 1) == "—", tar_._chg(375.2, 373.7))
 ok("prior close: last 5 sessions' % change, newest first, colored",
@@ -967,6 +972,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 151
+TOTAL = 152
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
