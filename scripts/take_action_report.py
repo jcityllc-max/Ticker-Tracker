@@ -16,7 +16,7 @@ it on the same schedule. Writing is atomic (temp file + rename) so a reload neve
 import html
 import os
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, time as dtime
 
 import take_action_engine as eng
 import options_flow as oflow
@@ -288,6 +288,26 @@ def pcr_html(st: dict) -> str:
 
 
 CHOP_PCT = 0.90   # the engine's own "Gamma Flip Zone": spot within 0.90% of the zero-gamma level
+
+
+PIN_FROM = dtime(15, 30)    # dealer pin shown from 3:30 PM (user's request)
+MAX_PAIN_PCT = 2.0          # max pain shown only while spot is within 2% of it (user's request)
+
+
+def pin_html(st: dict, spot: float | None, now: datetime) -> str:
+    """Under the session high / low (user's request): the dealer pin from 15:30, and max pain only while
+    spot is within MAX_PAIN_PCT of it. Nearest expiry's chain; information only, never a signal."""
+    fs = oflow.summary(st, now)
+    if not fs or spot is None:
+        return ""
+    out = []
+    pin = fs.get("pin")
+    if pin and now.time() >= PIN_FROM:
+        out.append(f"📌 Dealer pin <b>{_money(pin)}</b> {_pct(pin, spot)}")
+    mp = fs.get("max_pain")
+    if mp and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT:
+        out.append(f"Max pain <b>{_money(mp)}</b> {_pct(mp, spot)}")
+    return "".join(f"<div class='pin'>{l}</div>" for l in out)
 
 
 def gamma_map_html(st: dict, row: dict | None, now: datetime) -> str:
@@ -621,7 +641,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
             f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
-            f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}</td>"
+            f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}{pin_html(st, row['live_spot'], now)}</td>"
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · "
             f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
@@ -739,6 +759,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
 .spotbox{display:inline-block}
 .volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
+.pin{margin-top:4pt;font-size:10pt;white-space:nowrap}
 .trail{border-collapse:collapse;margin-top:4pt;width:auto}
 .trail td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
 .trail .green{color:#138a36;font-weight:700}.trail .red{color:#c62828;font-weight:700}.trail .gray{color:#7d8590}

@@ -33,7 +33,8 @@ def snapshot(rows: list[dict], spot: float, now: datetime) -> dict | None:
         if r.get("vol") is None:
             continue
         c[(r["type"], r["strike"])] = {"vol": r["vol"], "oi": r.get("oi") or 0.0, "mark": r.get("mark"),
-                                       "delta": r.get("delta"), "iv": r.get("iv")}
+                                       "delta": r.get("delta"), "iv": r.get("iv"),
+                                       "gamma": r.get("gamma")}
     return {"t": now, "spot": spot, "c": c} if c else None
 
 
@@ -83,6 +84,27 @@ def walls(s: dict) -> dict:
     return out
 
 
+def max_pain(s: dict) -> float | None:
+    """Strike where the open contracts would pay their holders the least at expiry (the fetched strikes
+    only, within CHAIN_STRIKE_PCT of spot)."""
+    oi = [(k[0], k[1], v["oi"]) for k, v in s["c"].items() if v["oi"] > 0]
+    if not oi:
+        return None
+    def payout(x: float) -> float:
+        return sum(n * (max(0.0, x - k) if t == "call" else max(0.0, k - x)) for t, k, n in oi)
+    return min(sorted({k for _, k, _ in oi}), key=payout)
+
+
+def dealer_pin(s: dict) -> float | None:
+    """Strike with the most gamma x open interest (calls + puts): where dealer hedging tends to hold
+    price into the close."""
+    g = {}
+    for (t, k), v in s["c"].items():
+        if v.get("gamma") and v["oi"] > 0:
+            g[k] = g.get(k, 0.0) + v["gamma"] * v["oi"]
+    return max(g, key=g.get) if g else None
+
+
 def atm_iv(s: dict) -> tuple[float | None, float | None]:
     strikes = sorted({k[1] for k in s["c"]}, key=lambda x: abs(x - s["spot"]))
     for k in strikes:
@@ -109,7 +131,7 @@ def summary(st: dict, now: datetime) -> dict | None:
     win = traded(older[-1], last) if older else None
     since = traded(op, last) if op and op is not last else None
     out = {"t": last["t"], "spot": last["spot"], "today": day_totals(last), "window": win, "since_open": since,
-           "open": op, "walls": walls(last), "walls_open": walls(op) if op else None,
+           "open": op, "walls": walls(last), "max_pain": max_pain(last), "pin": dealer_pin(last), "walls_open": walls(op) if op else None,
            "iv": atm_iv(last), "iv_open": atm_iv(op) if op else (None, None)}
     out["lean"] = lean(win)
     return out
