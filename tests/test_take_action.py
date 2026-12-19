@@ -839,6 +839,22 @@ _lines = open(_lf).read().splitlines() if os.path.exists(_lf) else []
 tas.RANGE_LOG_DIR = _old
 ok("remaining-day range logged once per candle, only in the 11:00-15:30 window",
    len(_lines) == 1 and json.loads(_lines[0])["up"] == 2.0 and json.loads(_lines[0])["pace30"] == 1.3, _lines)
+# header dots by Management Action, ticker cell by setup / lock, flash alerts (user's requests)
+_n = at(11, 0)
+_lock = {"side": "call", "price": 101.0, "climax": 103.0, "at": at(10, 58), "status": "ACTIVE", "status_at": at(10, 58)}
+_sa = {"call_lock": _lock, "tracked": [_lock], "row": {"signal_code": "WAIT"}}
+_sb = {"put_since": at(10, 57), "row": {"signal_code": "WAIT"}, "tracked": []}
+_old_lock = dict(_lock, at=at(10, 0), status_at=at(10, 0))
+_sc = {"call_lock": _old_lock, "tracked": [_old_lock], "row": {"signal_code": "BUY_CALL"}}
+_al = tar_.alerts(["AAA", "BBB", "CCC"], {"AAA": _sa, "BBB": _sb, "CCC": _sc}, _n)
+_dh = tar_.dots_html(["AAA", "BBB", "CCC"], {"AAA": _sa, "BBB": _sb, "CCC": _sc})
+ok("dots coloured by Management Action, ticker cell by lock, alerts for fresh setups / locks only",
+   tar_.mgmt_kind(_sa, _sa["row"]) == "ready_call" and tar_.mgmt_kind(_sc, _sc["row"]) == "buy_call"
+   and tar_.mgmt_kind(_sb, _sb["row"]) == "wait" and "class='dot m-ready_call' href='#tk-AAA'" in _dh
+   and "tk-call-locked" in tar_.ticker_cell("AAA", _sa) and "tk-put-forming" in tar_.ticker_cell("BBB", _sb)
+   and "class='tk'" in tar_.ticker_cell("ZZZ", {})
+   and [a["kind"] for a in _al] == ["call-locked", "put-forming"] and "LOCKED" in _al[0]["text"]
+   and "setup forming" in _al[1]["text"], (_al, _dh))
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -1005,6 +1021,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 154
+TOTAL = 155
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

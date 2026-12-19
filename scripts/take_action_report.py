@@ -14,6 +14,7 @@ it on the same schedule. Writing is atomic (temp file + rename) so a reload neve
 """
 
 import html
+import json
 import os
 import re
 from datetime import datetime, timedelta, time as dtime
@@ -189,6 +190,104 @@ def management_html(st: dict, row: dict, holds: dict | None) -> str:
     if pos:
         ins += "<div class='mpos'>" + "<br>".join(_e(x) for x in pos) + "</div>"
     return ins
+
+
+MGMT_LABEL = {"tp": "TP reached", "buy_call": "BUY CALL", "buy_put": "BUY PUT", "ready_call": "READY CALL",
+              "ready_put": "READY PUT", "watch": "WATCH", "wait": "WAIT"}
+
+
+def mgmt_kind(st: dict, row: dict | None) -> str:
+    """The Management Action as one word (same order of checks as management_html), for the header dots."""
+    if not row:
+        return "wait"
+    lk, sig, r = st.get("r3lock"), row.get("signal_code"), st.get("regime3") or {}
+    if lk and lk["status"] == "REACHED":
+        return "tp"
+    if lk and lk["status"] == "ACTIVE":
+        return f"buy_{lk['side']}"
+    if sig in ("BUY_CALL", "BUY_PUT"):
+        return "buy_call" if sig == "BUY_CALL" else "buy_put"
+    if _live_locks(st):
+        return f"ready_{_live_locks(st)[-1]['side']}"
+    if str(r.get("state", "")).endswith("Watch"):
+        return "watch"
+    return "wait"
+
+
+def lock_kind(st: dict) -> str:
+    """Setup / lock state for the ticker cell colour (user's request): the newest valid lock, else a setup forming."""
+    locks = [t for t in (st.get("call_lock"), st.get("put_lock")) if t]
+    if locks:
+        return f"{max(locks, key=lambda t: t['at'].timestamp() if t.get('at') else 0.0)['side']}-locked"
+    for side in ("call", "put"):
+        if st.get(f"{side}_since"):
+            return f"{side}-forming"
+    return ""
+
+
+def ticker_cell(sym: str, st: dict) -> str:
+    k = lock_kind(st)
+    return f"<td id='tk-{_e(sym)}' class='tk{' tk-' + k if k else ''}'><b>{_e(sym)}</b></td>"
+
+
+def dots_html(tickers, states) -> str:
+    """Header strip (user's request): every ticker as a round dot coloured by its Management Action; click = its row."""
+    out = []
+    for sym in tickers:
+        st = states.get(sym) or {}
+        k = mgmt_kind(st, st.get("row"))
+        out.append(f"<a class='dot m-{k}' href='#tk-{_e(sym)}' title='{_e(sym)}: {MGMT_LABEL[k]}'>{_e(sym)}</a>")
+    legend = " ".join(f"<span class='lg'><i class='m-{k}'></i>{v}</span>" for k, v in MGMT_LABEL.items())
+    return f"<div class='dots'>{''.join(out)}</div><div class='legend'>{legend}</div>"
+
+
+ALERT_RECENT_S = 300   # only events detected in the last 5 min raise a flash alert
+
+
+def alerts(tickers, states, now: datetime) -> list[dict]:
+    """Flash alerts (user's request): an impending setup (setup forming) or an activated trigger (trigger locked,
+    trigger crossed, 3-Regime ACTIVE). Each has a stable id so the page pops it once, then again a minute later."""
+    out = []
+    def recent(t):
+        return t is not None and 0 <= (now - t).total_seconds() <= ALERT_RECENT_S
+    for sym in tickers:
+        st = states.get(sym) or {}
+        for side in ("call", "put"):
+            since = st.get(f"{side}_since")
+            if since and not st.get(f"{side}_lock") and recent(since):
+                out.append({"id": f"{sym}-{side}-forming-{since.isoformat()}", "kind": f"{side}-forming",
+                            "text": f"⚠️ {sym}: {side.upper()} setup forming · locks if the {_next_close(now):%H:%M} candle closes with it"})
+        for t in _live_locks(st):
+            sign = "&gt;" if t["side"] == "call" else "&lt;"
+            if recent(t.get("at")):
+                out.append({"id": f"{sym}-{t['side']}-lock-{t['at'].isoformat()}", "kind": f"{t['side']}-locked",
+                            "text": f"🔒 {sym}: {t['side'].upper()} trigger LOCKED {sign} {_money(t['price'])} · climax {_money(t['climax'])}"})
+            if t["status"] == "CROSSED" and recent(t.get("status_at")):
+                out.append({"id": f"{sym}-{t['side']}-crossed-{t['status_at'].isoformat()}", "kind": f"{t['side']}-locked",
+                            "text": f"⚡ {sym}: {t['side'].upper()} trigger ACTIVATED (crossed {_money(t['price'])}) · climax {_money(t['climax'])}"})
+        lk = st.get("r3lock")
+        if lk and lk["status"] == "ACTIVE" and recent(lk.get("at")):
+            sign = "&gt;" if lk["side"] == "call" else "&lt;"
+            out.append({"id": f"{sym}-r3-{lk['side']}-{lk['at'].isoformat()}", "kind": f"{lk['side']}-locked",
+                        "text": f"⚡ {sym}: 3-Regime {lk['side'].upper()} ACTIVE {sign} {_money(lk['trigger'])} · TP {_money(lk['tp'])}"})
+    return out
+
+
+ALERT_JS = """
+(function(){
+  var A=JSON.parse(document.getElementById('alerts').textContent||'[]'),K='ta_alerts_v1',S={},now=Date.now();
+  try{S=JSON.parse(localStorage.getItem(K)||'{}')}catch(e){}
+  A.forEach(function(a){if(!S[a.id])S[a.id]={t0:now,text:a.text,kind:a.kind}});
+  Object.keys(S).forEach(function(id){if(now-S[id].t0>600000)delete S[id]});
+  try{localStorage.setItem(K,JSON.stringify(S))}catch(e){}
+  var box=document.getElementById('flash');
+  function show(a,end){var d=document.createElement('div');d.className='fl fl-'+a.kind;d.innerHTML=a.text;
+    box.appendChild(d);setTimeout(function(){d.remove()},Math.max(0,end-Date.now()))}
+  Object.keys(S).forEach(function(id){var a=S[id];   // pop 15 s, then again 1 min after the first one ends
+    [[a.t0,a.t0+15000],[a.t0+75000,a.t0+90000]].forEach(function(w){
+      if(now>=w[0]&&now<w[1])show(a,w[1]);else if(now<w[0])setTimeout(function(){show(a,w[1])},w[0]-now)})})
+})();
+"""
 
 
 def _hold_only(st: dict, row: dict, side: str, holds: dict | None) -> str:
@@ -632,7 +731,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         if not row:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
-            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
+            out.append(f"<tr>{ticker_cell(sym, st)}<td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
                        f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
@@ -647,7 +746,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
                      else f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}")
         action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
-            f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
+            f"<tr class='{cls}'>{ticker_cell(sym, st)}"
             f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
             f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
@@ -748,6 +847,24 @@ def _section3(tickers, states, now, hold_text) -> str:
 
 
 CSS = """
+/* header dots (Management Action), ticker cell (setup / lock), flash alerts - user's requests */
+.dots{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px}
+.dot{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;
+  font-weight:700;color:#fff;text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.25)}
+.m-buy_call{background:#138a36}.m-buy_put{background:#c62828}.m-ready_call{background:#7cc98f;color:#0d3d1b}
+.m-ready_put{background:#ef9a9a;color:#5c1010}.m-watch{background:#f2c200;color:#3d3000}.m-tp{background:#7b3fb5}
+.m-wait{background:#9aa3b2}
+.legend{font-size:11px;color:#5b6475;margin-bottom:6px}.lg{margin-right:10px;white-space:nowrap}
+.lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:3px;vertical-align:-1px}
+td.tk-call-locked{background:#138a36 !important;color:#fff}td.tk-put-locked{background:#c62828 !important;color:#fff}
+td.tk-call-forming{background:#c9efd4 !important}td.tk-put-forming{background:#f9d0d0 !important}
+#flash{position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:100;display:flex;flex-direction:column;gap:6px}
+.fl{padding:12px 22px;border-radius:8px;font-size:17px;font-weight:700;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.35);
+  animation:flb 1s ease-in-out infinite alternate;min-width:420px;text-align:center}
+.fl-call-locked{background:#138a36}.fl-put-locked{background:#c62828}
+.fl-call-forming{background:#e0a100;color:#1d1600}.fl-put-forming{background:#e0a100;color:#1d1600}
+@keyframes flb{from{opacity:1}to{opacity:.72}}
+
 body{font-family:Segoe UI,Arial,sans-serif;margin:16px;color:#1d2330;background:#f6f7f9}
 h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .meta{color:#5b6475;font-size:13px;margin-bottom:8px}
@@ -800,7 +917,10 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="{int(refresh_s)}">
 <title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style></head><body>
+<script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
+<div id="flash"></div>
 <h1>Automated Take Action Report</h1>
+{dots_html(tickers, states)}
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
 data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
@@ -840,6 +960,7 @@ Hold (under a met trigger, for a buy made now): opt = options, stk = stock; "15m
 take-profit then 2 more minutes; "3-6m" = stock held 3 min, then Climax, out at 6 min; stops always apply (options -30%,
 stock -5%); profit floors from 09:50 for buys made 09:33-09:59 (and stock 15:30-15:57).
 This page is information only; orders are placed only by a paper or live session.</div>
+<script>{ALERT_JS}</script>
 </body></html>
 """
 

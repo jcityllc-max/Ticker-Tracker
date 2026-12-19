@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `154/154 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `155/155 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -267,6 +267,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   chain snapshot: most OI + volume above / below spot), "IN PLAY" once spot is past a wall; "≈ Chop zone lo–hi" =
   zero gamma ± `CHOP_PCT` 0.90% (the engine's own Gamma Flip Zone) with spot IN CHOP / above / below. Information
   only, never a signal; not backtested (no option-chain history).
+  HEADER DOTS / TICKER CELL / FLASH ALERTS (user's requests, Dec 19 2026): under the title a round dot per ticker
+  coloured by its Management Action (`mgmt_kind`, same order as `management_html`: TP reached purple, BUY call green /
+  put red, READY light green / light red, WATCH yellow, WAIT gray; click jumps to the row; legend under it). Section 1's
+  ticker cell is coloured by its setup / lock (`lock_kind` / `ticker_cell`: call locked green, put locked red, setup
+  forming light green / light red). Flash alerts (`alerts`, `ALERT_JS`): an impending setup (setup forming) or an
+  activated trigger (trigger locked, trigger crossed, 3-Regime ACTIVE) detected in the last `ALERT_RECENT_S` 5 min pops
+  at the top for 15 s, then again 1 min after the first ends (page JS + localStorage, so the 30 s refresh doesn't
+  restart or lose it; stable alert ids). Display only.
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
   least, fetched strikes only (+/- CHAIN_STRIKE_PCT); nearest expiry): dealer pin shown from `PIN_FROM` 15:30; max pain
