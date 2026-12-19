@@ -522,6 +522,29 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
                 info["earnings_error"] = str(e)[:80]
 
 
+RANGE_LOG_DIR = "logs"   # remaining-day boundaries, one line per ticker per completed 5-min candle (for analysis)
+
+
+def log_range(sym: str, st: dict, now: datetime, spot: float, last_bar: dict, item: dict, row: dict, anchor: dict) -> None:
+    """11:00-15:30: append the remaining-day boundaries and their inputs once per completed candle to
+    logs/remaining_<date>.jsonl, so their touch rate can be checked later (user's request). Never raises."""
+    try:
+        if anchor["regime"] != "Same-Day Remaining Range" or row.get("up_half") is None \
+                or st.get("range_logged") == last_bar["t"]:
+            return
+        st["range_logged"] = last_bar["t"]
+        rec = {"t": now.isoformat(), "candle": last_bar["t"].isoformat(), "sym": sym, "spot": spot,
+               "high": row["range_high"], "low": row["range_low"], "up": row["up_half"], "dn": row["dn_half"],
+               "dmx": row["dmx"]["dmx_score"], "adx": row["dmx"].get("adx_raw"), "pace30": item.get("vol_pace_30m"),
+               "mom30": item.get("mom_30m"), "iv": item.get("iv_atm"), "catalyst": item.get("catalyst_mult"),
+               "min_left": item.get("minutes_left"), "call_tp": row["call_tp"], "put_tp": row["put_tp"]}
+        os.makedirs(RANGE_LOG_DIR, exist_ok=True)
+        with open(os.path.join(RANGE_LOG_DIR, f"remaining_{now:%Y-%m-%d}.jsonl"), "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec) + "\n")
+    except Exception:
+        pass
+
+
 def remaining_iv(st: dict, now: datetime) -> float | None:
     """ATM IV (call / put average) of the latest chain snapshot, for the remaining-day range."""
     try:
@@ -982,6 +1005,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     }
     row = eng.evaluate_ticker_row(item, anchor)
     st["row"] = row
+    log_range(sym, st, now, spot, today[-1], item, row, anchor)
     st["bars"] = bars          # completed 5-min candles, for the supply / demand zone column
     update_locks(st, now, spot, today[-1], vwap, row["dmx"], row, say, sym)
     track_locks(st, now, spot, row["signal_code"], say, sym)

@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `153/153 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `154/154 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -341,6 +341,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   candles Sep 21 - Dec 15 2026; held-out halves touched 61% / 69%. Climax (0.88 of the side) and triggers (0.35 of the
   side) follow it, so the Take Action engine's TPs are ~4x closer and triggers near spot in that window (paper and
   live `--take-action` without `--engine regime`). The 3-Regime engine's own range (live task) is NOT changed.
+  Every session (report, paper, live) appends the boundaries + inputs once per completed 5-min candle 11:00-15:30 to
+  `logs/remaining_<date>.jsonl` (`log_range`, never raises; tests set `RANGE_LOG_DIR` to a temp dir). The user applied
+  it Dec 19 2026 and wants a touch-rate analysis after a few weeks (target ~65%; check IV / catalyst separately).
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

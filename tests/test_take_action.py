@@ -15,6 +15,7 @@ import robinhood_executor as ex
 import ta_signals as ta
 import take_action_engine as eng
 import take_action_session as tas
+tas.RANGE_LOG_DIR = tempfile.mkdtemp()   # remaining-day range log goes to a temp dir in tests
 import take_action_report as tar_
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from take_action_fakes import Market, Clock, fake_rh, run_session
@@ -824,6 +825,20 @@ ok("remaining-day range: 65%-touch distances react to volume/momentum/DMX, time 
    _a > _b > 0 and _c < _a and abs(_d - _a) > 0.01 and abs(_ivhi - 1.25) < 1e-9 and abs(_ivlo - 0.8) < 1e-9
    and abs(_cat - 1.2) < 1e-9 and _cm[0] == 1.2 and "FOMC" in _cm[1] and _cm2 == (1.15, "earnings reported") and _cm3[0] == 1.0,
    (_a, _b, _c, _d, _ivhi, _ivlo, _cm, _cm2, _cm3))
+# remaining-day boundaries logged once per completed candle 11:00-15:30, never before 11:00
+_ld = tempfile.mkdtemp(); _old = tas.RANGE_LOG_DIR; tas.RANGE_LOG_DIR = _ld
+_bar = {"t": at(12, 0)}
+_row = {"up_half": 2.0, "dn_half": 1.5, "range_high": 102.0, "range_low": 98.5, "dmx": {"dmx_score": 30, "adx_raw": 33.0},
+        "call_tp": 101.76, "put_tp": 98.68}
+_stl = {}
+for _ in range(2):
+    tas.log_range("TSLA", _stl, at(12, 5, 10), 100.0, _bar, {"vol_pace_30m": 1.3}, _row, {"regime": "Same-Day Remaining Range"})
+tas.log_range("TSLA", {}, at(10, 5), 100.0, {"t": at(10, 0)}, {}, _row, {"regime": "24-Hour Anchor Window"})
+_lf = os.path.join(_ld, f"remaining_{at(12, 0):%Y-%m-%d}.jsonl")
+_lines = open(_lf).read().splitlines() if os.path.exists(_lf) else []
+tas.RANGE_LOG_DIR = _old
+ok("remaining-day range logged once per candle, only in the 11:00-15:30 window",
+   len(_lines) == 1 and json.loads(_lines[0])["up"] == 2.0 and json.loads(_lines[0])["pace30"] == 1.3, _lines)
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -990,6 +1005,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 153
+TOTAL = 154
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
