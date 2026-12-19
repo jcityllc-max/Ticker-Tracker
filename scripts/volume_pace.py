@@ -47,5 +47,18 @@ def pace(hist_h: list[dict], bars: list[dict], today) -> dict | None:
     return {"vol": vol, "usual": usual, "ratio": ratio, "label": label, "at": at}
 
 
+def recent_pace(hist_h: list[dict], bars: list[dict], today, minutes: int = 30) -> float | None:
+    """Volume of today's last `minutes` of completed 5-min candles vs the usual for the same clock window."""
+    tb = [b for b in bars or [] if b["t"].date() == today]
+    if not tb:
+        return None
+    end = tb[-1]["t"] + timedelta(minutes=5)
+    start = max(end - timedelta(minutes=minutes), datetime.combine(today, OPEN, tzinfo=end.tzinfo))
+    vol = sum(b["volume"] for b in tb if b["t"] >= start)
+    hi, lo = usual_by(hist_h, end.time()), usual_by(hist_h, start.time()) if start.time() > OPEN else 0.0
+    usual = None if hi is None or lo is None else hi - lo
+    return vol / usual if usual else None
+
+
 def fmt(v: float) -> str:
     return f"{v / 1e9:.2f}B" if v >= 1e9 else f"{v / 1e6:.2f}M" if v >= 1e6 else f"{v / 1e3:.1f}K" if v >= 1e3 else f"{v:.0f}"

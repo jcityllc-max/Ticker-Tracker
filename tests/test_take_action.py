@@ -806,6 +806,24 @@ _td = [{"d": _date(2026, 12, 10) + timedelta(days=i), "high": c, "low": c, "clos
        for i, c in enumerate([100.0, 101.0, 99.5, 99.5, 102.0, 103.1, 103.1])]
 _th = tar_.trailing_html({"hist_d": _td})
 _dates = re.findall(r"Dec (\d\d)", _th)
+# REMAINING-DAY RANGE (user's rule): 65%-touch boundaries 11:00-15:30, per ticker / phase, IV and catalyst
+_rh = eng.remaining_half
+_a = _rh(1, 30, 45, 2.0, 0.3, 240, 16.0, "TSLA", 380.0)          # high volume, momentum + DMX/ADX up -> wide high
+_b = _rh(-1, 30, 45, 2.0, 0.3, 240, 16.0, "TSLA", 380.0)         # the low side against them -> narrower
+_c = _rh(1, 30, 45, 2.0, 0.3, 60, 16.0, "TSLA", 380.0)           # less time left -> closer
+_d = _rh(1, 30, 45, 2.0, 0.3, 240, 16.0, "NBIS", 380.0)          # another ticker's own factor
+_ivhi = _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0, 5.0) / _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0)
+_ivlo = _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0, 0.01) / _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0)
+_cat = _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0, None, 1.2) / _rh(1, 0, 20, 1.0, 0.0, 240, 16.0, "TSLA", 380.0)
+_now = at(13, 0)
+_cm = tas.catalyst_mult({"info": {"macro": {"events": [{"date": _now.date(), "label": "FOMC", "time": "2:00 PM"}]}}}, _now)
+_cm2 = tas.catalyst_mult({"info": {"macro": {"events": [{"date": _now.date(), "label": "CPI", "time": "8:30 AM"}]},
+                                   "earnings": {"date": _now.date(), "timing": "am"}}}, _now)
+_cm3 = tas.catalyst_mult({"info": {"earnings": {"date": _now.date(), "timing": "pm"}}}, _now)
+ok("remaining-day range: 65%-touch distances react to volume/momentum/DMX, time left, ticker, IV (capped) and catalyst",
+   _a > _b > 0 and _c < _a and abs(_d - _a) > 0.01 and abs(_ivhi - 1.25) < 1e-9 and abs(_ivlo - 0.8) < 1e-9
+   and abs(_cat - 1.2) < 1e-9 and _cm[0] == 1.2 and "FOMC" in _cm[1] and _cm2 == (1.15, "earnings reported") and _cm3[0] == 1.0,
+   (_a, _b, _c, _d, _ivhi, _ivlo, _cm, _cm2, _cm3))
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -972,6 +990,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 152
+TOTAL = 153
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

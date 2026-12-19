@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `152/152 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `153/153 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -330,6 +330,17 @@ days and take several minutes; run them in the background. Add a test to the fak
   (no stop): TP reached 25% of the time (median 60 min), 78% went >= 0.5% against first.
   Current schedule (same estimate): 454 trades, 37% winners, avg -2% of premium; by entry time
   09:33-09:59 17% winners / -8% (no limit, stop hit 92 of 112), 10:00-11:01 43% / +0.7%, 11:02-12:00 46% / -1.2%.
+- REMAINING-DAY RANGE (user's rule, Dec 19 2026, "replace range everywhere" after the impact analysis): ONLY in the
+  engine's Same-Day Remaining Range window 11:00-15:30 (before 11:00 / from 15:30 the 24H band is unchanged) the
+  Take Action range_high / range_low = spot +/- `remaining_half` per side, placed where price touches ~65% of the time
+  before the close (old band was touched 6-9%): z (`REMAINING_Z` by last-30-min volume pace vs usual
+  `vp.recent_pace`, 30-min momentum in ATR5 vs that side, DMX toward that side + ADX>=40) x `REMAINING_TICKER_PHASE`
+  (per ticker, 11-12 / 12-14 / 14-15:30) x sqrt(minutes left / 390) x ATR5, then x IV pull (ATM IV's own 65% distance,
+  sqrt of the ratio, capped 0.8-1.25, NOT backtested) x catalyst (`catalyst_mult`: macro release still ahead before
+  the close x1.20, earnings reported this morning / last night x1.15; NOT backtested). Fitted on 12 tickers' 5-min
+  candles Sep 21 - Dec 15 2026; held-out halves touched 61% / 69%. Climax (0.88 of the side) and triggers (0.35 of the
+  side) follow it, so the Take Action engine's TPs are ~4x closer and triggers near spot in that window (paper and
+  live `--take-action` without `--engine regime`). The 3-Regime engine's own range (live task) is NOT changed.
 - Robinhood daily bars are stamped 00:00Z: filter them by the stamped date, never by the
   Eastern-converted date (that shifts them a day and counts today's partial bar as yesterday).
 - Fetch option-chain market data in batches (`option_market_data_batch`); never one request per

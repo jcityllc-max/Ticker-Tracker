@@ -37,6 +37,100 @@ HOLDING_PERIODS = {
 }
 
 
+# REMAINING-DAY RANGE (user's rule, Dec 19 2026): from 11:00 to 15:30 each boundary is placed where price has
+# about a 65% chance of touching it before the close, and reacts to the last 30 minutes' volume pace (vs the usual
+# for that time of day), 30-minute momentum (in ATR5) and the DMX direction with ADX strength. Distance =
+# z x sqrt(minutes left / 390) x ATR5, z from REMAINING_Z (35th percentile of the remaining-day excursion,
+# fitted on 12 tickers' 5-min candles Sep 21 - Dec 15 2026; held-out halves touched 61% / 69%).
+REMAINING_TOUCH = 0.65
+REMAINING_Z_BASE = 0.14
+REMAINING_Z = {   # (volume pace, momentum vs this side, trend: DMX toward this side + ADX) -> z
+    ('high', 'against', 'other'): 0.174,
+    ('high', 'against', 'strong'): 0.197,
+    ('high', 'against', 'with'): 0.146,
+    ('high', 'flat', 'other'): 0.142,
+    ('high', 'flat', 'strong'): 0.179,
+    ('high', 'flat', 'with'): 0.172,
+    ('high', 'with', 'other'): 0.152,
+    ('high', 'with', 'strong'): 0.211,
+    ('high', 'with', 'with'): 0.199,
+    ('low', 'against', 'other'): 0.147,
+    ('low', 'against', 'strong'): 0.142,
+    ('low', 'against', 'with'): 0.141,
+    ('low', 'flat', 'other'): 0.127,
+    ('low', 'flat', 'strong'): 0.124,
+    ('low', 'flat', 'with'): 0.124,
+    ('low', 'with', 'other'): 0.152,
+    ('low', 'with', 'strong'): 0.136,
+    ('low', 'with', 'with'): 0.134,
+    ('norm', 'against', 'other'): 0.161,
+    ('norm', 'against', 'strong'): 0.133,
+    ('norm', 'against', 'with'): 0.145,
+    ('norm', 'flat', 'other'): 0.131,
+    ('norm', 'flat', 'strong'): 0.136,
+    ('norm', 'flat', 'with'): 0.124,
+    ('norm', 'with', 'other'): 0.136,
+    ('norm', 'with', 'strong'): 0.165,
+    ('norm', 'with', 'with'): 0.155,
+}
+
+# Per ticker and phase of the afternoon (11:00-12:00, 12:00-14:00, 14:00-15:30): factor on z, fitted the same way
+# (35th percentile of excursion / shared distance, shrunk toward 1); held-out miss vs 65% per ticker/phase
+# 4.7 -> 4.1 and 4.3 -> 3.5 points.
+REMAINING_TICKER_PHASE = {
+    'AMD': (0.848, 0.97, 1.141),
+    'AVGO': (0.992, 1.026, 1.136),
+    'CRWD': (1.057, 0.963, 1.027),
+    'META': (1.022, 1.103, 1.316),
+    'MRVL': (0.958, 0.944, 1.014),
+    'MSFT': (0.982, 0.97, 1.11),
+    'MU': (0.875, 0.99, 1.053),
+    'NBIS': (0.884, 0.816, 0.93),
+    'NVDA': (0.874, 1.004, 1.142),
+    'SOXL': (0.856, 0.977, 1.067),
+    'TSLA': (0.951, 1.023, 1.19),
+    'ZS': (1.024, 0.955, 1.09),
+}
+# IV (NOT backtested: Robinhood has no option-chain history): the ATM IV's own 65%-touch distance for the time
+# left, 0.454 x spot x IV x sqrt(minutes left / (390 x 252)) (a random walk touches 0.454 sigma 65% of the time),
+# pulls the boundary by the square root of its ratio to the fitted distance, capped 0.8x - 1.25x.
+REMAINING_IV_CAP = (0.8, 1.25)
+# Catalyst (NOT backtested, user's request): a major macro release still ahead before the close -> x1.20;
+# earnings reported this morning or last night -> x1.15.
+CATALYST_MACRO_AHEAD = 1.20
+CATALYST_EARNINGS_REPORTED = 1.15
+
+
+def remaining_phase(minutes_left: float) -> int:
+    t = 960 - minutes_left
+    return 0 if t < 720 else 1 if t < 840 else 2
+
+
+def remaining_half(side: int, dmx_score: float, adx: float, pace_30m, mom_30m, minutes_left: float, atr_5: float,
+                   symbol: str = "", spot: float | None = None, iv_atm: float | None = None,
+                   catalyst: float = 1.0) -> float:
+    """Distance from spot to the remaining-day boundary on one side (+1 high, -1 low), unique per ticker:
+    shared z x ticker/phase factor x IV pull x catalyst."""
+    p = 1.0 if pace_30m is None else pace_30m
+    vol = "low" if p < 0.8 else "norm" if p < 1.2 else "high"
+    m = (mom_30m or 0.0) * side
+    mom = "with" if m >= 0.1 else "against" if m <= -0.1 else "flat"
+    al = dmx_score * side
+    trend = "strong" if al >= 20 and adx >= 40 else "with" if al >= 20 else "other"
+    z = REMAINING_Z.get((vol, mom, trend), REMAINING_Z_BASE)
+    z *= REMAINING_TICKER_PHASE.get(symbol, (1.0, 1.0, 1.0))[remaining_phase(minutes_left)]
+    dist = z * (max(minutes_left, 5.0) / 390.0) ** 0.5 * atr_5
+    return dist * remaining_iv_factor(dist, spot, iv_atm, minutes_left) * catalyst
+
+
+def remaining_iv_factor(dist: float, spot: float | None, iv_atm: float | None, minutes_left: float) -> float:
+    if not (dist and spot and iv_atm and iv_atm > 0):
+        return 1.0
+    iv_dist = 0.454 * spot * iv_atm * (max(minutes_left, 5.0) / (390.0 * 252)) ** 0.5
+    lo, hi = REMAINING_IV_CAP
+    return min(hi, max(lo, (iv_dist / dist) ** 0.5))
+
+
 def resolve_dynamic_anchor(now_est: Optional[datetime] = None) -> Dict:
     """
     Implements the Dynamic Session Calculation Anchor:
@@ -222,12 +316,18 @@ def evaluate_ticker_row(item: Dict, anchor: Dict) -> Dict:
     base_mult = ATR_MULTIPLIERS.get(symbol, 0.85)
     eff_mult = round(base_mult * anchor["time_scale"], 2)
     half_band = round(eff_mult * atr_5, 2)
-    range_high = round(spot + half_band, 2)
-    range_low = round(spot - half_band, 2)
+    up_half = dn_half = half_band
+    if anchor["regime"] == "Same-Day Remaining Range" and item.get("minutes_left") is not None:   # REMAINING-DAY RANGE
+        args = (dmx["dmx_score"], dmx["adx_raw"], item.get("vol_pace_30m"), item.get("mom_30m"), item["minutes_left"], atr_5,
+                symbol, spot, item.get("iv_atm"), float(item.get("catalyst_mult") or 1.0))
+        up_half, dn_half = round(remaining_half(1, *args), 2), round(remaining_half(-1, *args), 2)
+        half_band = round((up_half + dn_half) / 2, 2)
+    range_high = round(spot + up_half, 2)
+    range_low = round(spot - dn_half, 2)
 
     # Dynamic Call / Put Execution Triggers
-    call_trigger = round(max(spot + 0.35 * half_band, vwap + 0.15 * half_band), 2)
-    put_trigger = round(min(spot - 0.35 * half_band, vwap - 0.15 * half_band), 2)
+    call_trigger = round(max(spot + 0.35 * up_half, vwap + 0.15 * up_half), 2)
+    put_trigger = round(min(spot - 0.35 * dn_half, vwap - 0.15 * dn_half), 2)
     live_call_trigger, live_put_trigger = call_trigger, put_trigger  # TRIGGER LOCK
     if item.get("locked_call_trigger") is not None:                  # TRIGGER LOCK: a locked level
         call_trigger = round(float(item["locked_call_trigger"]), 2)   # replaces the live one, which is
@@ -283,6 +383,8 @@ def evaluate_ticker_row(item: Dict, anchor: Dict) -> Dict:
         "gamma": gamma,
         "eff_mult": eff_mult,
         "half_band": half_band,
+        "up_half": up_half, "dn_half": dn_half,
+        "iv_atm": item.get("iv_atm"), "catalyst_mult": item.get("catalyst_mult"),
         "range_high": range_high,
         "range_low": range_low,
         "call_trigger": call_trigger,

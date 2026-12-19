@@ -54,6 +54,7 @@ import take_action_report as report
 import options_flow as flow
 import regime_engine as rg
 import smas
+import volume_pace as vp
 
 # 1-MINUTE MOMENTUM rule (user's request; report + paper only, live keeps the 5-min candle lock).
 # Once a minute the engine's ADX / D+ / D- / DMX are re-read on Robinhood's 5-min candles INCLUDING
@@ -521,6 +522,37 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
                 info["earnings_error"] = str(e)[:80]
 
 
+def remaining_iv(st: dict, now: datetime) -> float | None:
+    """ATM IV (call / put average) of the latest chain snapshot, for the remaining-day range."""
+    try:
+        fs = flow.summary(st, now)
+        c, p = (fs or {}).get("iv") or (None, None)
+        vals = [v for v in (c, p) if v]
+        return sum(vals) / len(vals) if vals else None
+    except Exception:
+        return None
+
+
+def catalyst_mult(st: dict, now: datetime) -> tuple[float, str]:
+    """Remaining-day range multiplier for an expected catalyst (user's request; not backtested): a major macro
+    release still ahead today before the close, or earnings reported this morning / last night."""
+    info = st.get("info") or {}
+    mult, notes = 1.0, []
+    for e in ((info.get("macro") or {}).get("events") or []):
+        try:
+            t = datetime.strptime(e["time"], "%I:%M %p").time()
+        except (KeyError, ValueError):
+            continue
+        if e.get("date") == now.date() and now.time() < t < dtime(16, 0):
+            mult, notes = max(mult, eng.CATALYST_MACRO_AHEAD), notes + [f"{e.get('label', 'macro')} {e['time']}"]
+    er = info.get("earnings") or {}
+    d, tm = er.get("date"), er.get("timing", "")
+    if (d == now.date() and tm == "am") or (d == now.date() - timedelta(days=1) and tm == "pm") \
+            or (now.weekday() == 0 and d == now.date() - timedelta(days=3) and tm == "pm"):
+        mult, notes = max(mult, eng.CATALYST_EARNINGS_REPORTED), notes + ["earnings reported"]
+    return mult, ", ".join(notes)
+
+
 # ---------------------------------------------------------------- per-ticker state
 
 def new_state() -> dict:
@@ -941,6 +973,12 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         "active_position_side": pos["side"].capitalize() if pos else None,
         "locked_call_trigger": st["call_lock"]["price"] if st["call_lock"] else None,
         "locked_put_trigger": st["put_lock"]["price"] if st["put_lock"] else None,
+        # REMAINING-DAY RANGE inputs (user's rule): minutes to the close, last 30 min volume pace, 30-min momentum
+        "minutes_left": (16 * 60) - (now.hour * 60 + now.minute + now.second / 60),
+        "vol_pace_30m": vp.recent_pace(st.get("hist_h"), today, now.date()),
+        "iv_atm": remaining_iv(st, now),
+        "catalyst_mult": catalyst_mult(st, now)[0],
+        "mom_30m": (spot - today[max(0, len(today) - 6)].get("open", today[max(0, len(today) - 6)]["close"])) / daily["atr_5"] if daily["atr_5"] else None,
     }
     row = eng.evaluate_ticker_row(item, anchor)
     st["row"] = row

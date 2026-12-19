@@ -640,6 +640,11 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         status = _status(st, now)
         view, cls, _ = action_view(st, row, now)
+        band_note = (f"65% touch · +{row['up_half']:.2f} / −{row['dn_half']:.2f} (vol · momentum · DMX/ADX · {_e(sym)} phase"
+                     + (f" · IV {row['iv_atm'] * 100:.0f}%" if row.get("iv_atm") else "")
+                     + (f" · catalyst ×{row['catalyst_mult']:.2f}" if (row.get("catalyst_mult") or 1) > 1 else "") + ")"
+                     if a["regime"] == "Same-Day Remaining Range" and row.get("up_half") is not None
+                     else f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}")
         action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
             f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
@@ -647,8 +652,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}{pin_html(st, row['live_spot'], now)}</td>"
-            f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · "
-            f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}</small></td>"
+            f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · {band_note}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
