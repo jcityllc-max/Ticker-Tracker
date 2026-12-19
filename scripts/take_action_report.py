@@ -46,6 +46,14 @@ def _pct(a, b) -> str:
     return "—" if a is None or not b else f"{(a / b - 1) * 100:+.2f}%"
 
 
+def _chg(a, b) -> str:
+    """Spot vs prior close: % change with the dollar change next to it (user's request)."""
+    if a is None or not b:
+        return "—"
+    d = a - b
+    return f"{(a / b - 1) * 100:+.2f}% · {'+' if d >= 0 else '-'}${abs(d):,.2f}"
+
+
 def _side_class(sig: str) -> str:
     if sig in ("BUY_CALL", "REVERSAL_CALL"):
         return "call"
@@ -599,7 +607,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         if not row:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
-            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_pct(spot, pc)})"
+            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
                        f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
@@ -611,7 +619,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         out.append(
             f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
             f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
-            f"<td>{_money(row['live_spot'])} ({_pct(row['live_spot'], row['prior_close'])})"
+            f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}</td>"
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · "

@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `149/149 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `150/150 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -206,7 +206,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   `POSITIONS_FRESH_S` = 120 s (`load_positions`); a session page uses its own `st["position"]`. `trigger_hold` is
   no longer used in section 1 (section 2 keeps `_hold_only`).
   PRIOR CLOSE column (user's request, `trailing_html`, `.trail`): under the prior close, the last 5 completed sessions'
-  % change (close vs the close before it, from `st["hist_d"]`), newest date first, green / red. UNDER THE
+  % change (close vs the close before it, from `st["hist_d"]`), newest date first, green / red. Live Spot shows the % AND dollar change vs the prior
+  close (`_chg`: "(+0.40% · +$1.50)"; user's request). UNDER THE
   SPOT PRICE (user's request, `spot_extras`): one `.sx` line with the session VWAP (accumulated from the 9:30
   open, live - the user asked for this; section 2's header now says so) and the 10 / 50 / 200-DAY SMAs
   (`scripts/smas.py`, completed daily closes, ~5 years from `fetch_daily_long` `day`/`5year`, loaded once a
