@@ -63,6 +63,22 @@ def _trig(row: dict, st: dict, side: str) -> str:
     return f"{'&gt;' if side == 'call' else '&lt;'} {_money(price)}{mark}"
 
 
+def trailing_html(st: dict) -> str:
+    """Under the prior close (user's request): the last 5 completed sessions' % change (close vs the
+    close before it), newest date first."""
+    days = st.get("hist_d")
+    if days is None:
+        return "<div class='trail muted'>5 days: loading</div>"
+    if len(days) < 2:
+        return ""
+    rows = []
+    for prev, cur in list(zip(days, days[1:]))[-5:][::-1]:
+        ch = (cur["close"] / prev["close"] - 1) * 100 if prev["close"] else 0.0
+        cls = "green" if ch > 0 else "red" if ch < 0 else "gray"
+        rows.append(f"<tr><td>{cur['d']:%a %b %d}</td><td class='{cls}'>{ch:+.2f}%</td></tr>")
+    return f"<table class='trail'>{''.join(rows)}</table>"
+
+
 def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -> str:
     """Under the spot price, one line each (user's request): the session VWAP (accumulated from the
     9:30 open, updated with every candle) and the 10 / 50 / 200-day SMAs with the date each was last
@@ -572,7 +588,7 @@ def _status(st: dict, now: datetime) -> str:
 
 
 def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
-    head = ("Ticker", "Prior Close", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
+    head = ("Ticker", "Prior Close (last 5 days, newest first)", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)",
             "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
             "Setup / Lock &amp; Parabolic Climax (tracking)", "Management Action (what to do now · your open position)", "Time Expectation (Execute / Abandon)")
@@ -583,7 +599,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         if not row:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
-            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}</td><td>{_money(spot)} ({_pct(spot, pc)})"
+            out.append(f"<tr><td><b>{_e(sym)}</b></td><td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_pct(spot, pc)})"
                        f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
@@ -594,7 +610,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
             f"<tr class='{cls}'><td><b>{_e(sym)}</b></td>"
-            f"<td>{_money(row['prior_close'])}</td>"
+            f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
             f"<td>{_money(row['live_spot'])} ({_pct(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}</td>"
@@ -715,6 +731,9 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
 .spotbox{display:inline-block}
 .volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
+.trail{border-collapse:collapse;margin-top:4pt;width:auto}
+.trail td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
+.trail .green{color:#138a36;font-weight:700}.trail .red{color:#c62828;font-weight:700}.trail .gray{color:#7d8590}
 .volx .green{color:#138a36}.volx .red{color:#c62828}.volx .gray{color:#7d8590}
 .smat{border-collapse:collapse;margin-top:4pt;width:auto}
 .smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}

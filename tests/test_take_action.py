@@ -800,6 +800,16 @@ ok("volume since open: 2.25M by 10:45 vs usual 1.25M (1 full hour + a quarter) =
    and "DMX +45 Bullish" in _vh and vp_.pace(_hh, [], at(9, 30).date()) is None
    and "waiting for the first 5-min candle" in tar_.volume_html({}, {"dmx": {}}, at(9, 31)), (_vp, _vl, _vh))
 
+# trailing 5 sessions' % change under the prior close, newest date first (user's request)
+from datetime import date as _date
+_td = [{"d": _date(2026, 12, 10) + timedelta(days=i), "high": c, "low": c, "close": c}
+       for i, c in enumerate([100.0, 101.0, 99.5, 99.5, 102.0, 103.1, 103.1])]
+_th = tar_.trailing_html({"hist_d": _td})
+_dates = re.findall(r"Dec (\d\d)", _th)
+ok("prior close: last 5 sessions' % change, newest first, colored",
+   _dates == ["16", "15", "14", "13", "12"] and "+2.51%" in _th and "-1.49%" in _th and "Dec 11" not in _th
+   and "class='red'>-1.49%" in _th and "loading" in tar_.trailing_html({}) and tar_.trailing_html({"hist_d": _td[:1]}) == "", _th)
+
 # 10 / 50 / 200-day SMAs under the spot price, each with the date it was last breached (intraday touch)
 import smas as sm_
 from datetime import date as _date
@@ -941,6 +951,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 148
+TOTAL = 149
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
