@@ -911,11 +911,30 @@ ok("options flow: today's chain snapshots are saved and restored after a restart
    and not _new["BBB"].get("flow") and _none == 0, (_nr, _new["BBB"].get("flow")))
 ok("Session High-Low column about half as wide (user's request): high over low, shrinks to its content",
    "td.shl{width:1%;min-width:96px}" in _html and ".shl .pin{white-space:normal}" in _html, "")
+# final dealer pin stays up until 9:29 of the next session (user's request)
+_pf = os.path.join(tempfile.mkdtemp(), "pins.json")
+_osum = tas.flow.summary
+tas.flow.summary = lambda st, now: {"pin": 45.0, "max_pain": 43.0} if st.get("flow") else None
+_ps = {"SOXL": dict(tas.new_state(), flow={"x": 1}), "AMD": tas.new_state()}
+tas.save_pins(_ps, at(15, 0), _pf); _early = os.path.exists(_pf)
+tas.save_pins(_ps, at(15, 59), _pf)
+tas.flow.summary = _osum
+_ls = {"SOXL": tas.new_state(), "AMD": tas.new_state()}
+tas.load_pins(_ls, _pf)
+_nd = lambda h, m: at(h, m) + timedelta(days=1)
+_lp1 = tar_.last_pin_html(_ls["SOXL"], 44.0, _nd(8, 45)); _lp2 = tar_.last_pin_html(_ls["SOXL"], 44.0, _nd(9, 30))
+_lp3 = tar_.last_pin_html(_ls["SOXL"], 44.0, at(16, 30))
+_pg = tar_.render_html(["SOXL"], {"SOXL": dict(_ls["SOXL"], row=None)}, _nd(9, 0), pre={"SOXL": {"spot": 44.0, "prior_close": 44.5}})
+ok("final dealer pin / max pain (saved from 15:30) shown before the next open until 9:29, then gone",
+   not _early and "Dealer pin <b>$45.00</b>" in _lp1 and "Max pain <b>$43.00</b>" in _lp1 and "until 9:29" in _lp1
+   and _lp2 == "" and _lp3 == "" and "Dealer pin <b>$45.00</b>" in _pg and "last_pin" not in _ls["AMD"]
+   and "Dealer pin <b>$45.00</b>" in tar_.pin_html(_ls["SOXL"], 44.0, at(16, 30)) and tar_.pin_html(_ls["SOXL"], 44.0, at(15, 0)) == "",
+   (_lp1, _lp2))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21g" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21h" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -935,8 +954,11 @@ class _HR:
             {"instrument_id": tas.TRACK_INDEXES[1][1], "bars": [
             {"begins_at": "2026-12-07T00:00:00Z", "close_value": "27500.5"},
             {"begins_at": "2026-12-08T00:00:00Z", "close_value": "27400", "interpolated": True}]}]}
+_hp = tas._hist_params({"interval": "day", "start": "{start}", "end": "{end}"}, at(10, 0))
+ok("index history request carries a start date (Robinhood: 'start: This field is required')",
+   _hp == {"interval": "day", "start": "2026-11-25T00:00:00Z", "end": "2026-12-09T15:00:00Z"}, _hp)
 _orig_ht = tas._hist_try
-tas._hist_try = lambda path, extra: _HR()
+tas._hist_try = lambda path, extra, now=None: _HR()
 tas._track_cache["hist"] = {"day": None, "at": 0.0, "vals": {}}
 _fp = tas._index_prev_closes(at(10, 0))
 tas._hist_try = _orig_ht; tas._track_cache["hist"] = {"day": None, "at": 0.0, "vals": {}}
@@ -1155,6 +1177,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 166
+TOTAL = 168
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

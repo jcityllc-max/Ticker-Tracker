@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `166/166 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `168/168 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -280,7 +280,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   never raises): dark dots on the far right of the header: VIX and NDX (Robinhood index values,
   `_index_values` tries the `INDEX_URLS` addresses in order and keeps the first that answers with values -
   undocumented, showed n/a on Dec 21 2026 with the first guess; `--check-trackers` prints what each returns - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
-  Treasury yield; IEF up = yield down). Index quotes have no previous close: Robinhood's daily index history gives it (`_index_prev_closes`, the `INDEX_HIST_URLS` addresses, last non-interpolated daily close before today, once a day; user's choice Dec 21 2026 - FRED dropped for the trackers as unreliable); only if that history can't be reached the dot shows the change since the opening bell (`_open_ref`: first reading at/after 9:30, kept in `logs/index_close.json` under `_open`, labelled "since open"). Last good tracker values are also saved there (`_last`) so restarts never blank a dot. Ticker dots show the dollar
+  Treasury yield; IEF up = yield down). Index quotes have no previous close: Robinhood's daily index history gives it (`_index_prev_closes`, the `INDEX_HIST_URLS` addresses with a `start` 14 days back (`_hist_params`; Robinhood answered 400 'start: This field is required' without one, Dec 21 2026), last non-interpolated daily close before today, once a day; user's choice Dec 21 2026 - FRED dropped for the trackers as unreliable); only if that history can't be reached the dot shows the change since the opening bell (`_open_ref`: first reading at/after 9:30, kept in `logs/index_close.json` under `_open`, labelled "since open"). Last good tracker values are also saved there (`_last`) so restarts never blank a dot. Ticker dots show the dollar
   change vs the prior close (`.dchg`). The vol/OI marker in the DMX column is `.vdot` (small, after the lean text). VIX up = red. A failed read keeps
   the last good value (`_track_cache["last"]`). The dots + legend are a FIXED header bar (`.hdr` position:fixed, body padded by JS; sticky did not hold on the
   user's PC; table headers sit under it
@@ -290,7 +290,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
   least, fetched strikes only (+/- CHAIN_STRIKE_PCT); nearest expiry): dealer pin shown from `PIN_FROM` 15:30; max pain
   in the first hour 9:30-10:30 and from 15:30 (`MAX_PAIN_WINDOWS`), only while spot is within `MAX_PAIN_PCT` 2% of it;
-  from `PIN_ALWAYS_FROM` 15:56 both are shown whatever the distance (also after the close). Information only, never a signal; not backtested. The Session High–Low cell is about half its old width (user's request, Dec 21 2026; `td.shl`: high over low, pin lines wrap).
+  from `PIN_ALWAYS_FROM` 15:56 both are shown whatever the distance (also after the close). Information only, never a signal; not backtested. FINAL PIN OVERNIGHT (user's request, Dec 21 2026): from 15:30 every page write saves each ticker's latest dealer pin / max pain to `logs/pins_last.json` (`save_pins`; the last one written is the final pin); sessions load it (`load_pins` -> `st['last_pin']`) and before 9:30 of a later day the pre-market row shows it (`last_pin_html`, "final pin Mon Dec 21, until 9:29"); tests point `PINS_FILE` at a temp file. The Session High–Low cell is about half its old width (user's request, Dec 21 2026; `td.shl`: high over low, pin lines wrap).
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show

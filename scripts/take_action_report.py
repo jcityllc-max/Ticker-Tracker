@@ -436,7 +436,10 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     """Under the session high / low (user's request): the dealer pin from 15:30; max pain in the first hour
     (9:30-10:30) and from 15:30, only while spot is within MAX_PAIN_PCT of it; from 15:56 both are shown
     whatever the distance. Nearest expiry's chain; information only, never a signal."""
-    fs = oflow.summary(st, now)
+    fs = oflow.summary(st, now) or {}
+    lp = st.get("last_pin") or {}
+    if lp.get("date") == now.date().isoformat() and now.time() >= PIN_FROM:   # restarted after 15:30: saved pin
+        fs = {"pin": fs.get("pin") or lp.get("pin"), "max_pain": fs.get("max_pain") or lp.get("max_pain")}
     if not fs or spot is None:
         return ""
     out = []
@@ -449,6 +452,23 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     if mp and (t >= PIN_ALWAYS_FROM or (in_window and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT)):
         out.append(f"Max pain <b>{_money(mp)}</b> {_pct(mp, spot)}")
     return "".join(f"<div class='pin'>{l}</div>" for l in out)
+
+
+def last_pin_html(st: dict, spot: float | None, now: datetime) -> str:
+    """Before 9:30 (user's request): the previous session's final dealer pin (and max pain) stays shown until the
+    next session opens. st['last_pin'] = {'date', 'pin', 'max_pain'} saved by the session from 15:30 on."""
+    lp = st.get("last_pin") or {}
+    if not lp or now.time() >= dtime(9, 30) or str(lp.get("date")) >= now.date().isoformat():
+        return ""
+    d = datetime.strptime(str(lp["date"]), "%Y-%m-%d")
+    out = []
+    if lp.get("pin"):
+        out.append(f"📌 Dealer pin <b>{_money(lp['pin'])}</b>" + (f" {_pct(lp['pin'], spot)}" if spot else ""))
+    if lp.get("max_pain"):
+        out.append(f"Max pain <b>{_money(lp['max_pain'])}</b>" + (f" {_pct(lp['max_pain'], spot)}" if spot else ""))
+    if not out:
+        return ""
+    return "".join(f"<div class='pin'>{l}</div>" for l in out) + f"<small>final pin {d:%a %b %d}, until 9:29</small>"
 
 
 def gamma_map_html(st: dict, row: dict | None, now: datetime) -> str:
@@ -787,7 +807,8 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             spot, pc = p.get("spot"), p.get("prior_close")
             out.append(f"<tr>{ticker_cell(sym, st)}<td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
                        f"{spot_extras(st, None, spot, now)}</td>"
-                       f"<td colspan='4' class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</td>"
+                       f"<td colspan='4'><span class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</span>"
+                       f"{last_pin_html(st, spot, now)}</td>"
                        f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
@@ -1023,7 +1044,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21g · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21h · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

@@ -45,7 +45,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, time as dtime
+from datetime import datetime, timedelta, time as dtime, timezone
 
 import robinhood_executor as ex
 import ta_signals as ta
@@ -395,24 +395,35 @@ def check_trackers() -> int:
     for path, extra in INDEX_HIST_URLS:
         try:
             r = _hist_try(path, extra)
-            print(f"{path} {extra} -> HTTP {r.status_code}: {r.text[:200]}")
+            print(f"{path} {extra} -> HTTP {r.status_code}: {r.text[:400]}")
         except Exception as e:
             print(f"{path} -> {type(e).__name__}: {str(e)[:120]}")
     print("previous closes used:", _index_prev_closes(ex._now()) or "none (dots use the change since the open)")
     return 0
 
 
-INDEX_HIST_URLS = (   # Robinhood daily index history (undocumented address; tried in order, first that answers kept)
-    ("marketdata/indexes/historicals/v1/", {"interval": "day", "span": "month"}),
-    ("marketdata/indexes/historicals/v1/", {"interval": "day", "span": "week"}),
-    ("marketdata/indexes/historicals/", {"interval": "day", "span": "month"}),
+INDEX_HIST_URLS = (   # Robinhood daily index history (undocumented; tried in order, first that answers kept). Dec 21 2026 on the
+    # user's PC: historicals/v1/ answers 400 "start: This field is required" without a start, so a start is sent
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "start": "{start}"}),
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "start": "{start}", "end": "{end}"}),
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "start": "{start_date}"}),
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "bounds": "regular", "start": "{start}"}),
 )
+INDEX_HIST_DAYS = 14   # history asked for: two weeks covers long holiday gaps
 _index_hist_url: dict = {"i": None}
 
 
-def _hist_try(path: str, extra: dict):
+def _hist_params(extra: dict, now: datetime) -> dict:
+    start = (now - timedelta(days=INDEX_HIST_DAYS)).astimezone(timezone.utc)
+    fill = {"{start}": start.strftime("%Y-%m-%dT00:00:00Z"), "{start_date}": start.strftime("%Y-%m-%d"),
+            "{end}": now.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    return {k: fill.get(v, v) for k, v in extra.items()}
+
+
+def _hist_try(path: str, extra: dict, now: datetime | None = None):
     ids = ",".join(i for _, i in TRACK_INDEXES)
-    return ex.rh.helper.SESSION.get(_RH + path, params=dict(extra, ids=ids), timeout=10)
+    params = dict(_hist_params(extra, now or ex._now()), ids=ids)
+    return ex.rh.helper.SESSION.get(_RH + path, params=params, timeout=10)
 
 
 def _closes_from_hist(obj, today) -> dict:
@@ -454,7 +465,7 @@ def _index_prev_closes(now: datetime) -> dict:
         order.remove(_index_hist_url["i"]); order.insert(0, _index_hist_url["i"])
     for i in order:
         try:
-            r = _hist_try(*INDEX_HIST_URLS[i])
+            r = _hist_try(*INDEX_HIST_URLS[i], now=now)
             if r.status_code != 200:
                 continue
             by_id = _closes_from_hist(r.json(), now.date())
@@ -895,6 +906,7 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
                 info["earnings_error"] = str(e)[:80]
 
 
+PINS_FILE = os.path.join("logs", "pins_last.json")   # each ticker's final dealer pin / max pain (shown until 9:29 next session)
 FLOW_DIR = "logs"   # today's option-chain snapshots (flow / skew / walls / put-call), kept so a restart doesn't lose them
 RANGE_LOG_DIR = "logs"   # remaining-day boundaries, one line per ticker per completed 5-min candle (for analysis)
 
@@ -970,6 +982,45 @@ def save_flow(states: dict, now: datetime, kind: str) -> None:
         os.replace(tmp, _flow_file(now, kind))
     except Exception:
         pass
+
+
+def save_pins(states: dict, now: datetime, path: str | None = None) -> None:
+    """From 15:30 (when the dealer pin shows) keep each ticker's latest pin / max pain; the last one written is the
+    day's final pin, shown before the next session's open (user's request). Never raises."""
+    if now.time() < report.PIN_FROM or now.weekday() >= 5:
+        return
+    path = path or PINS_FILE
+    try:
+        try:
+            with open(path, encoding="utf-8") as f:
+                book = json.load(f)
+        except Exception:
+            book = {}
+        changed = False
+        for sym, st in states.items():
+            fs = flow.summary(st, now)
+            if fs and (fs.get("pin") or fs.get("max_pain")):
+                book[sym] = {"date": now.date().isoformat(), "pin": fs.get("pin"), "max_pain": fs.get("max_pain")}
+                changed = True
+        if changed:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(book, f)
+            os.replace(path + ".tmp", path)
+    except Exception:
+        pass
+
+
+def load_pins(states: dict, path: str | None = None) -> None:
+    """Give each ticker its last saved final pin (report shows it only before 9:30 of a later day)."""
+    try:
+        with open(path or PINS_FILE, encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        return
+    for sym, st in states.items():
+        if isinstance(book.get(sym), dict):
+            st["last_pin"] = book[sym]
 
 
 def load_flow(states: dict, now: datetime, kind: str) -> int:
@@ -1694,6 +1745,7 @@ def write_report_page(path: str, tickers: list[str], states: dict, now: datetime
         except Exception:
             trackers = None
         save_flow(states, now, "report" if mode.startswith("report") else "session")
+        save_pins(states, now)
         return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
                                                             holds=holds, trackers=trackers))
     except Exception as e:
@@ -2218,6 +2270,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
 
     states = {t: new_state() for t in tickers}
     load_flow(states, ex._now(), "session")
+    load_pins(states)
     daily, daily_date, bars, bars_at = {}, None, {}, 0.0
     forming: dict = {}
     chains: dict[str, list] = {}
@@ -2367,6 +2420,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                 continue
             day = now.date()
             states = {t: new_state() for t in tickers}
+            load_pins(states)
             if load_flow(states, now, "report"):
                 say("-", "FLOW", "restored today's option-chain snapshots saved before the restart")
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0

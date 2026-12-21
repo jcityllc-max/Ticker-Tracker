@@ -9,6 +9,7 @@ os.environ.update(RH_USERNAME="u", RH_PASSWORD="p")
 import robinhood_executor as ex
 import ta_signals as ta
 import take_action_session as tas
+tas.PINS_FILE = os.path.join(tempfile.mkdtemp(), 'pins_last.json')   # final pins to a temp file in tests
 tas.FLOW_DIR = tempfile.mkdtemp()   # saved option-chain snapshots go to a temp dir in tests
 
 EST = ex.EST
