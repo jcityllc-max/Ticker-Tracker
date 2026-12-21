@@ -729,6 +729,115 @@ def fetch_macro(today, key: str, get=None) -> list[dict]:
     return sorted(events, key=lambda e: (e["date"], datetime.strptime(e["time"], "%I:%M %p").time(), order[e["label"]]))
 
 
+# ---- Macro check (user's request, Dec 21 2026: "verified online or through multiple sources before publishing").
+# FRED's release-date list put FOMC and jobless claims on the wrong days. A FRED event is now shown as fact only when
+# a second, independent calendar has the same release on the same day; the time shown comes from that calendar.
+# FOMC comes from the Fed's own schedule instead (built-in table, cross-checked with federalreserve.gov when reachable).
+FOMC_DECISIONS = (   # last day of each scheduled meeting = statement 2:00 PM ET (Fed calendar; 2027 per the Nov 12 2026 revision)
+    "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17", "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+    "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09", "2027-07-28", "2027-09-15", "2027-11-17",
+)
+FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+CAL2_URLS = ("https://nfs.faireconomy.media/ff_calendar_thisweek.json",
+             "https://nfs.faireconomy.media/ff_calendar_nextweek.json")
+CAL2_TITLES = (   # (text in the second calendar's US event title, our label)
+    ("Federal Funds Rate", "FOMC rate decision"), ("Core CPI", "CPI inflation"), ("CPI m/m", "CPI inflation"),
+    ("Non-Farm Employment", "Jobs report"), ("PCE Price", "PCE inflation"), ("PPI m/m", "PPI inflation"),
+    ("GDP", "GDP"), ("Retail Sales", "Retail sales"), ("Unemployment Claims", "Jobless claims"),
+    ("Housing Starts", "Housing starts"), ("Industrial Production", "Industrial production"),
+    ("JOLTS", "JOLTS job openings"), ("Consumer Sentiment", "Consumer sentiment"),
+)
+_MONTHS = {m: i for i, m in enumerate(("january", "february", "march", "april", "may", "june", "july", "august",
+                                       "september", "october", "november", "december"), 1)}
+
+
+def _http_get_text(url: str) -> str:
+    import requests
+    r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0 (ticker-tracker report)"})
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}")
+    return r.text
+
+
+def parse_fomc_page(html: str) -> set:
+    """Decision days (last meeting day) from the Fed's calendar page; empty set if it can't be read."""
+    out = set()
+    parts = re.split(r"(\d{4})\s+FOMC\s+Meetings", html)
+    for i in range(1, len(parts) - 1, 2):
+        year, body = int(parts[i]), parts[i + 1]
+        for mon, days in re.findall(r"fomc-meeting__month[^>]*>\s*(?:<[^>]+>\s*)*([A-Za-z/]+)(?:\s*<[^>]+>)*\s*"
+                                    r"</div>\s*<div[^>]*fomc-meeting__date[^>]*>\s*([0-9]+(?:-[0-9]+)?)", body):
+            name = mon.split("/")[-1].lower()
+            m = next((v for k, v in _MONTHS.items() if k.startswith(name[:3])), None)
+            if m:
+                try:
+                    out.add(datetime(year, m, int(days.split("-")[-1])).date())
+                except ValueError:
+                    pass
+    return out
+
+
+def fomc_events(today, get_text=None) -> tuple[list[dict], bool]:
+    """FOMC decisions in the next MACRO_DAYS_AHEAD days from the built-in Fed schedule; if federalreserve.gov
+    can be read, a date it does not list is dropped. Returns (events, checked_online)."""
+    get_text = get_text or _http_get_text
+    end = today + timedelta(days=MACRO_DAYS_AHEAD)
+    days = [d for d in (datetime.strptime(x, "%Y-%m-%d").date() for x in FOMC_DECISIONS) if today <= d <= end]
+    try:
+        page = parse_fomc_page(get_text(FOMC_URL))
+    except Exception:
+        page = set()
+    if page:
+        days = [d for d in days if d in page]
+    return [{"date": d, "label": "FOMC rate decision", "time": "2:00 PM", "verified": True} for d in days], bool(page)
+
+
+def fetch_cal2(get_text=None) -> list[dict] | None:
+    """Second calendar: US events [{'date', 'label', 'time'}] for this week and next; None if unreachable."""
+    get_text = get_text or _http_get_text
+    out, ok_any = [], False
+    for url in CAL2_URLS:
+        try:
+            rows = json.loads(get_text(url))
+            ok_any = True
+        except Exception:
+            continue
+        for r in rows if isinstance(rows, list) else []:
+            if str(r.get("country", "")).upper() != "USD":
+                continue
+            title = str(r.get("title", ""))
+            label = next((lbl for needle, lbl in CAL2_TITLES if needle.lower() in title.lower()), None)
+            try:
+                t = datetime.fromisoformat(str(r.get("date"))).astimezone(ex.EST)
+            except Exception:
+                continue
+            if label:
+                out.append({"date": t.date(), "label": label,
+                            "time": t.strftime("%I:%M %p").lstrip("0") if (t.hour, t.minute) != (0, 0) else ""})
+    return out if ok_any else None
+
+
+def verify_macro(fred_events: list[dict], today, get_text=None) -> dict:
+    """{'events': [...], 'checked': bool}. FOMC from the Fed schedule; every other FRED event kept only if the second
+    calendar has it on the same day (its time used); if the second calendar can't be reached, FRED events are kept
+    but marked verified=False (shown as unverified)."""
+    fomc, _ = fomc_events(today, get_text)
+    cal2 = fetch_cal2(get_text)
+    events = list(fomc)
+    for e in fred_events:
+        if e["label"] == "FOMC rate decision":
+            continue
+        if cal2 is None:
+            events.append(dict(e, verified=False))
+            continue
+        match = [c for c in cal2 if c["label"] == e["label"] and c["date"] == e["date"]]
+        if match:
+            events.append(dict(e, time=match[0]["time"] or e["time"], verified=True))
+    order = {lbl: i for i, (_, lbl, _) in enumerate(MACRO_RELEASES)}
+    events.sort(key=lambda e: (e["date"], datetime.strptime(e["time"] or "11:59 PM", "%I:%M %p").time(), order[e["label"]]))
+    return {"events": events, "checked": cal2 is not None}
+
+
 def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict, say) -> None:
     """News every NEWS_REFRESH_S, earnings and the FRED macro calendar once a day, into st['info'].
     Never raises."""
@@ -741,7 +850,7 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
             info_at["macro_day"] = now.date()
         else:
             try:
-                info_at["macro"] = {"events": fetch_macro(now.date(), key)}
+                info_at["macro"] = verify_macro(fetch_macro(now.date(), key), now.date())
                 info_at["macro_day"] = now.date()
             except Exception as e:
                 info_at["macro"] = {"error": str(e)[:80]}  # retried after NEWS_REFRESH_S
@@ -827,7 +936,7 @@ def catalyst_mult(st: dict, now: datetime) -> tuple[float, str]:
             t = datetime.strptime(e["time"], "%I:%M %p").time()
         except (KeyError, ValueError):
             continue
-        if e.get("date") == now.date() and now.time() < t < dtime(16, 0):
+        if e.get("verified") is not False and e.get("date") == now.date() and now.time() < t < dtime(16, 0):
             mult, notes = max(mult, eng.CATALYST_MACRO_AHEAD), notes + [f"{e.get('label', 'macro')} {e['time']}"]
     er = info.get("earnings") or {}
     d, tm = er.get("date"), er.get("timing", "")

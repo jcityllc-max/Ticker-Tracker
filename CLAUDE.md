@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `160/160 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `162/162 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -245,7 +245,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   today / since the 9:35 opening snapshot / last 15 min, premium into calls vs puts, net delta in
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
-  ratio, premium and delta to agree. Information only, never used for signals.
+  ratio, premium and delta to agree. Information only, never used for signals. The ticker cell shows the spot price and change vs the prior close under the symbol (`_flow_spot`, `.fspot`; user's request).
   DIRECTIONAL SKEW (user's request, trimmed; `scripts/skew.py`, `skew_html`; shares ONE column with
   the Supply / Demand Walls, under a dashed divider (`.skewc`), to save space - user's request): only the
   bullish / bearish lean label and one line of changes SINCE THE OPENING SNAPSHOT: put/call change,
@@ -300,7 +300,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
   major US releases in `MACRO_RELEASES` (FRED gives dates only; times shown are the usual ET
-  release times); the column shows today's releases and every major release coming up in the next 7 days ("Coming up: ..."; it looked stuck on jobless claims); results are paged (`MACRO_PAGES`, 1000 rows a page) so a busy week is not cut off. No key -> "add
+  release times); the column shows today's releases and every major release coming up in the next 7 days ("Coming up: ..."; it looked stuck on jobless claims); results are paged (`MACRO_PAGES`, 1000 rows a page) so a busy week is not cut off. VERIFIED BEFORE SHOWN (user's request, Dec 21 2026: FRED put FOMC and jobless claims on wrong days; `verify_macro`):
+  FOMC comes from the Fed's schedule (`FOMC_DECISIONS` built-in, 2027 per the Fed's Nov 12 2026 revision; a date the
+  federalreserve.gov calendar page does not list is dropped when the page can be read, `parse_fomc_page` - its HTML parser
+  was written blind, not checked against the live page); every other FRED event is shown only if a second calendar
+  (`CAL2_URLS`, ForexFactory's weekly JSON, this + next week, US events, `CAL2_TITLES`) has it on the same day, and its
+  time is used. Second calendar unreachable -> FRED events shown greyed "(unverified)" and ignored by `catalyst_mult`. The
+  column ends with which check ran. Neither host is reachable from Claude's container: untested against the live sites. No key -> "add
   FRED_API_KEY to .env". The key must never appear in a log line, an error or the page (request
   errors are replaced by a generic message). Never show the engine's placeholder driver text
   as if it were data.

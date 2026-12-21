@@ -886,7 +886,7 @@ ok("trackers keep their last good value when a read fails (never blank once seen
    _t1[0]["value"] == 17.5 and _t2[0]["value"] == 17.5 and _t2[1]["value"] is None, (_t1, _t2))
 _html = tar_.render_html([], {}, at(10, 0), trackers=_t2)
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21d" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21e" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -937,6 +937,9 @@ ok("max pain only 9:30-10:30 and from 15:30 (within 2%); from 15:56 both shown w
    and "Max pain" not in tar_.pin_html(_pst, 102.0, at(15, 29)) and "Max pain" in tar_.pin_html(_pst, 102.0, at(15, 31))
    and "Max pain" in tar_.pin_html(_pst, 80.0, at(15, 56)) and "Dealer pin" in tar_.pin_html(_pst, 80.0, at(16, 30))
    and "Max pain" in tar_.pin_html(_pst, 80.0, at(16, 30)))
+_fs = tar_._flow_spot({"row": {"live_spot": 375.2, "prior_close": 373.7}})
+ok("options flow: spot price (and change) right under the ticker", "<span class='fspot'>$375.20</span>" in _fs
+   and "+0.40% · +$1.50" in _fs and tar_._flow_spot({}) == "" and "fspot" in tar_._flow(["X"], {"X": {"row": {"live_spot": 5.0}}}), _fs)
 ok("live spot: % and dollar change vs prior close", tar_._chg(375.2, 373.7) == "+0.40% · +$1.50"
    and tar_._chg(370.0, 373.7) == "-0.99% · -$3.70" and tar_._chg(None, 1) == "—", tar_._chg(375.2, 373.7))
 ok("prior close: last 5 sessions' % change, newest first, colored",
@@ -1021,6 +1024,40 @@ ok("macro: driver column shows today's releases and the next one",
 mh2 = tar.macro_html({"events": mac[2:]}, at(9, 0))
 ok("macro: a quiet day says so and still shows the next release",
    "no major US releases" in mh2 and "Coming up: FOMC rate decision" in mh2, mh2)
+# macro check (user: verify before publishing): FOMC from the Fed schedule, others need a 2nd calendar on the same day
+_fed = ('<h4>2026 FOMC Meetings</h4><div class="fomc-meeting__month col-xs-5"><strong>December</strong></div>'
+        '<div class="fomc-meeting__date col-xs-4">8-9</div><h4>2027 FOMC Meetings</h4>'
+        '<div class="fomc-meeting__month"><strong>Apr/May</strong></div><div class="fomc-meeting__date">30-1</div>')
+_cal = [{"title": "Unemployment Claims", "country": "USD", "date": "2026-12-23T08:30:00-05:00"},
+        {"title": "Final GDP q/q", "country": "USD", "date": "2026-12-23T08:30:00-05:00"},
+        {"title": "Core PCE Price Index m/m", "country": "USD", "date": "2026-12-23T10:00:00-05:00"},
+        {"title": "GDP m/m", "country": "CAD", "date": "2026-12-22T08:30:00-05:00"}]
+def _gt(url):
+    if "federalreserve" in url:
+        return _fed
+    if "thisweek" in url:
+        return json.dumps(_cal)
+    raise RuntimeError("HTTP 404")
+from datetime import date as _date
+_fr = [{"date": _date(2026, 12, 21), "label": "Jobless claims", "time": "8:30 AM"},
+       {"date": _date(2026, 12, 21), "label": "FOMC rate decision", "time": "2:00 PM"},
+       {"date": _date(2026, 12, 23), "label": "GDP", "time": "8:30 AM"},
+       {"date": _date(2026, 12, 23), "label": "PCE inflation", "time": "8:30 AM"},
+       {"date": _date(2026, 12, 23), "label": "Housing starts", "time": "8:30 AM"},
+       {"date": _date(2026, 12, 24), "label": "Jobless claims", "time": "8:30 AM"}]
+_v = tas.verify_macro(_fr, _date(2026, 12, 21), _gt)
+def _offline(url):
+    raise RuntimeError("offline")
+_vo = tas.verify_macro(_fr, _date(2026, 12, 21), _offline)
+_mv = tar.macro_html(_vo, datetime(2026, 12, 21, 9, 0))
+_cm = tas.catalyst_mult({"info": {"macro": _vo}}, datetime(2026, 12, 21, 8, 0, tzinfo=tas.ex.EST))
+ok("macro check: only releases a 2nd calendar confirms on the same day are shown (its time used); no FOMC this week; "
+   "2nd calendar unreachable -> marked unverified and not used for the range catalyst; Fed page parsed",
+   [(e["label"], e["date"].day, e["time"]) for e in _v["events"]] == [("GDP", 23, "8:30 AM"), ("PCE inflation", 23, "10:00 AM")]
+   and _v["checked"] and not _vo["checked"] and "Jobless claims 8:30 AM (unverified)" in _mv and "FOMC rate" not in _mv
+   and _cm == (1.0, "") and tas.parse_fomc_page(_fed) == {_date(2026, 12, 9), _date(2027, 5, 1)}
+   and tas.fomc_events(_date(2026, 12, 3), _gt)[0][0]["date"] == _date(2026, 12, 9)
+   and tas.fomc_events(_date(2026, 12, 21), _gt)[0] == [], (_v, _mv, _cm))
 calls_m, said_m, sts = [], [], {"AAA": tas.new_state(), "BBB": tas.new_state()}
 orig_fetch = tas.fetch_macro
 def flaky(today, key, get=None):
@@ -1029,15 +1066,20 @@ def flaky(today, key, get=None):
         raise RuntimeError("FRED HTTP 500")
     return mac
 tas.fetch_macro = flaky
+_orig_gt = tas._http_get_text
+def _no_net(url):
+    raise RuntimeError("offline")
+tas._http_get_text = _no_net
 os.environ["FRED_API_KEY"] = "SECRETKEY123"
 ia = {}
 st_say = lambda *a: said_m.append(" ".join(map(str, a)))
 for m in (0, 5, 15, 30):
     tas.refresh_info(["AAA", "BBB"], sts, at(9, 15 + m), ia, st_say)
-os.environ.pop("FRED_API_KEY"); tas.fetch_macro = orig_fetch
+os.environ.pop("FRED_API_KEY"); tas.fetch_macro = orig_fetch; tas._http_get_text = _orig_gt
 ok("macro: fetched once for all tickers, retried after 15 min on failure, then once a day",
    len(calls_m) == 2 and sts["AAA"]["info"]["macro"] is sts["BBB"]["info"]["macro"]
-   and sts["AAA"]["info"]["macro"].get("events") == mac and not any("SECRETKEY123" in l for l in said_m), (calls_m, said_m))
+   and sorted((e["label"], e["verified"]) for e in sts["AAA"]["info"]["macro"].get("events"))
+       == sorted([("FOMC rate decision", True)] + [(e["label"], False) for e in mac if e["label"] != "FOMC rate decision"]) and not any("SECRETKEY123" in l for l in said_m), (calls_m, said_m))
 av = lambda st, **r: tar.action_view(st, dict({"signal_code": "WAIT", "live_spot": 668.0, "vwap": 667.0, "call_trigger": 680.0,
     "put_trigger": 664.0, "call_tp": 690.0, "put_tp": 650.0,
     "action_md": "⏸️ **Wait** *(Delayed: Put | Trapped between Put < $664.00 and Call > $680.00)*"}, **r), at(12, 10))[0]
@@ -1084,6 +1126,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 160
+TOTAL = 162
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

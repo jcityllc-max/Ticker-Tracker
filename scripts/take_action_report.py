@@ -548,10 +548,20 @@ def flow_cells(st: dict) -> list[str]:
     return ["<br>".join(pc), prem, dl, hot, walls, iv, f"<b>{_e(fs['lean'])}</b><br><small>as of {fs['t']:%H:%M}</small>"]
 
 
+def _flow_spot(st: dict) -> str:
+    """Spot price (and change vs the prior close) right under the ticker in section 4, for easy reference (user's request)."""
+    row = st.get("row") or {}
+    spot = row.get("live_spot")
+    if not spot:
+        return ""
+    chg = f" <small>({_chg(spot, row['prior_close'])})</small>" if row.get("prior_close") else ""
+    return f"<br><span class='fspot'>{_money(spot)}</span>{chg}"
+
+
 def _flow(tickers, states) -> str:
     head = ("Ticker", "Put / Call volume", "Premium traded", "Net delta traded (if bought)",
             "Where contracts are piling in (last 15 min)", "Call wall / Put wall", "At-the-money IV", "Flow lean")
-    rows = [f"<tr><td><b>{_e(sym)}</b></td>" + "".join(f"<td>{c}</td>" for c in flow_cells(states[sym])) + "</tr>"
+    rows = [f"<tr><td><b>{_e(sym)}</b>{_flow_spot(states[sym])}</td>" + "".join(f"<td>{c}</td>" for c in flow_cells(states[sym])) + "</tr>"
             for sym in tickers]
     return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
@@ -597,16 +607,21 @@ def macro_html(macro: dict | None, now: datetime) -> str:
     events = macro.get("events") or []
     today = [e for e in events if e["date"] == now.date()]
     later = [e for e in events if e["date"] > now.date()]
+
+    def fmt(e, day=False):
+        txt = f"{_e(e['label'])}{' ' + format(e['date'], '%a %b %d') if day else ''} {e['time']}".rstrip()
+        return txt if e.get("verified", True) else f"<span class='muted'>{txt} (unverified)</span>"
     out = []
     if today:
-        out.append("<b class='earn'>MACRO TODAY</b>: " + " · ".join(f"{_e(e['label'])} {e['time']}" for e in today))
+        out.append("<b class='earn'>MACRO TODAY</b>: " + " · ".join(fmt(e) for e in today))
     else:
         out.append("<small>Macro today: no major US releases</small>")
     if later:   # every major release in the next days, not only the next one (user: it seemed stuck on one)
-        out.append("<small>Coming up: " + " · ".join(f"{_e(e['label'])} {e['date']:%a %b %d} {e['time']}"
-                                                    for e in later[:6]) + "</small>")
+        out.append("<small>Coming up: " + " · ".join(fmt(e, True) for e in later[:6]) + "</small>")
     else:
-        out.append("<small>No major US releases in the next 7 days on the FRED calendar</small>")
+        out.append("<small>No major US releases in the next 7 days</small>")
+    out.append("<small class='muted'>" + ("checked: FRED + 2nd calendar; FOMC: Fed schedule" if macro.get("checked")
+               else "2nd calendar unreachable: FRED dates unverified; FOMC: Fed schedule") + "</small>")
     return "<br>".join(out)
 
 
@@ -931,6 +946,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .spotbox{display:inline-block}
 .volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
 .pin{margin-top:4pt;font-size:10pt;white-space:nowrap}
+.fspot{font-weight:bold;white-space:nowrap}
 .trail{border-collapse:collapse;margin-top:4pt;width:auto}
 .trail td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
 .trail .green{color:#138a36;font-weight:700}.trail .red{color:#c62828;font-weight:700}.trail .gray{color:#7d8590}
@@ -968,7 +984,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21e · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
