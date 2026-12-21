@@ -282,7 +282,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   undocumented, showed n/a on Dec 21 2026 with the first guess; `--check-trackers` prints what each returns - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
   Treasury yield; IEF up = yield down). Index quotes have no previous close: `_index_prev` keeps each day's last value
   in `logs/index_close.json`, so % vs prior close shows from the second day the report runs. VIX up = red. A failed read keeps
-  the last good value (`_track_cache["last"]`). The dots + legend are a sticky header (`.hdr`; table headers sit under it
+  the last good value (`_track_cache["last"]`). The dots + legend are a FIXED header bar (`.hdr` position:fixed, body padded by JS; sticky did not hold on the
+  user's PC; table headers sit under it
   via `--hdr`), and the page keeps its scroll position through the auto refresh (sessionStorage `ta_scroll`). Tracking
   only, never traded or used for signals.
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`

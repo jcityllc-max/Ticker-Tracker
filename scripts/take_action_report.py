@@ -877,7 +877,7 @@ def _section3(tickers, states, now, hold_text) -> str:
 
 CSS = """
 /* header dots (Management Action), ticker cell (setup / lock), flash alerts - user's requests */
-.hdr{position:sticky;top:0;z-index:5;background:#f6f7f9;padding:2px 0 1px;border-bottom:1px solid #d9dde5}
+.hdr{position:fixed;top:0;left:0;right:0;z-index:50;background:#f6f7f9;padding:4px 16px 2px;border-bottom:1px solid #c5cbd6;box-shadow:0 2px 6px rgba(0,0,0,.08)}
 .dots{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px}
 .dot{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;
   font-weight:700;color:#fff;text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.25)}
@@ -899,7 +899,7 @@ td.tk-call-forming{background:#c9efd4 !important}td.tk-put-forming{background:#f
 .fl-call-forming{background:#e0a100;color:#1d1600}.fl-put-forming{background:#e0a100;color:#1d1600}
 @keyframes flb{from{opacity:1}to{opacity:.72}}
 
-body{font-family:Segoe UI,Arial,sans-serif;margin:16px;color:#1d2330;background:#f6f7f9}
+body{font-family:Segoe UI,Arial,sans-serif;margin:16px;padding-top:110px;color:#1d2330;background:#f6f7f9}
 h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .meta{color:#5b6475;font-size:13px;margin-bottom:8px}
 table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
@@ -957,7 +957,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{dots_html(tickers, states, trackers)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
@@ -996,7 +996,7 @@ take-profit then 2 more minutes; "3-6m" = stock held 3 min, then Climax, out at 
 stock -5%); profit floors from 09:50 for buys made 09:33-09:59 (and stock 15:30-15:57).
 This page is information only; orders are placed only by a paper or live session.</div>
 <script>{ALERT_JS}
-(function(){{var h=document.getElementById('hdr');function f(){{document.documentElement.style.setProperty('--hdr',h.offsetHeight+'px')}}
+(function(){{var h=document.getElementById('hdr');function f(){{document.documentElement.style.setProperty('--hdr',h.offsetHeight+'px');document.body.style.paddingTop=h.offsetHeight+'px'}}
 f();window.addEventListener('resize',f);
  // keep the scroll position through the automatic refresh (user's request)
  try{{var y=sessionStorage.getItem('ta_scroll');if(y!==null)window.scrollTo(0,+y)}}catch(e){{}}
