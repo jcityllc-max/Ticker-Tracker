@@ -32,6 +32,7 @@ python3 scripts/robinhood_executor.py --live --take-action --engine regime --tic
 python3 tests/test_live_take_action.py                   # offline tests for live mode + phone approvals (fakes only)
 python3 scripts/robinhood_executor.py --setup-phone      # generate private ntfy topics for phone approvals
 python3 scripts/robinhood_executor.py --check-live       # login + account + phone round trip, NO orders
+python3 scripts/robinhood_executor.py --check-trackers   # login + what Robinhood returns for the VIX / NDX dots, NO orders
 python3 scripts/robinhood_executor.py --live --take-action --tickers TSLA   # REAL orders, each approved on the phone
 python3 scripts/robinhood_executor.py --paper --take-action --stock --tickers TSLA   # STOCK mode: shares on call signals, NO orders
 python3 scripts/robinhood_executor.py --live --take-action --stock --tickers TSLA    # STOCK mode, REAL share orders
@@ -46,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `156/156 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `159/159 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -277,9 +278,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   restart or lose it; stable alert ids). Display only.
   MARKET TRACKERS (user's request, `trackers_html`, `fetch_trackers` in write_report_page, every `TRACK_EVERY_S` 30 s,
   never raises): dark dots on the far right of the header: VIX and NDX (Robinhood index values,
-  `marketdata/indexes/values/v1/?ids=` - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
+  `_index_values` tries the `INDEX_URLS` addresses in order and keeps the first that answers with values -
+  undocumented, showed n/a on Dec 21 2026 with the first guess; `--check-trackers` prints what each returns - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
   Treasury yield; IEF up = yield down). Index quotes have no previous close: `_index_prev` keeps each day's last value
-  in `logs/index_close.json`, so % vs prior close shows from the second day the report runs. VIX up = red. Tracking
+  in `logs/index_close.json`, so % vs prior close shows from the second day the report runs. VIX up = red. A failed read keeps
+  the last good value (`_track_cache["last"]`). The dots + legend are a sticky header (`.hdr`; table headers sit under it
+  via `--hdr`), and the page keeps its scroll position through the auto refresh (sessionStorage `ta_scroll`). Tracking
   only, never traded or used for signals.
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders

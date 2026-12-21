@@ -861,6 +861,32 @@ _p1 = tas._index_prev("VIX", 17.0, at(9, 0).date(), _tf)                       #
 _p2 = tas._index_prev("VIX", 17.5, at(9, 0).date(), _tf)                       # same day: still none, last = 17.5
 _p3 = tas._index_prev("VIX", 18.0, (at(9, 0) + timedelta(days=1)).date(), _tf)  # next day: prior close = 17.5
 _rows = tas._index_rows({"data": {"quotes": [{"instrument_id": "a", "value": "17.47"}]}, "x": [{"instrument_id": "b", "value": "1"}]})
+class _R:
+    def __init__(self, code, body): self.status_code, self._b = code, body
+    def json(self): return self._b
+_calls = []
+def _fake_try(path, key):
+    _calls.append(path)
+    return _R(404, {}) if len(_calls) < 3 else _R(200, {"results": [{"symbol": "VIX", "value": "17.47"}]})
+_orig_try = tas._index_try; tas._index_try = _fake_try
+_iv = tas._index_values(); tas._index_try = _orig_try
+ok("index values: tries the addresses in order, keeps the first that answers, maps symbol rows to ids",
+   _iv == {tas.TRACK_INDEXES[0][1]: 17.47} and len(_calls) == 3 and tas._index_url["i"] == 2, (_iv, _calls))
+tas._index_url["i"] = None
+_ot, _orh = tas._index_values, ex.rh
+ex.rh = types.SimpleNamespace(stocks=types.SimpleNamespace(get_quotes=lambda syms: []))
+tas._track_cache.update(at=0.0, data=None, last={})
+tas._index_values = lambda: {tas.TRACK_INDEXES[0][1]: 17.5}
+_t1 = tas.fetch_trackers(at(10, 0), path=os.path.join(tempfile.mkdtemp(), "ic.json"))
+tas._index_values = lambda: {}
+_t2 = tas.fetch_trackers(at(10, 1), path=os.path.join(tempfile.mkdtemp(), "ic.json"))
+tas._index_values = _ot; ex.rh = _orh; tas._track_cache.update(at=0.0, data=None, last={})
+ok("trackers keep their last good value when a read fails (never blank once seen)",
+   _t1[0]["value"] == 17.5 and _t2[0]["value"] == 17.5 and _t2[1]["value"] is None, (_t1, _t2))
+_html = tar_.render_html([], {}, at(10, 0), trackers=_t2)
+ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:sticky;top:0;z-index:5" in _html and "ta_scroll" in _html
+   and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
 ok("market trackers: index prior close kept from the previous day; VIX up red, NDX up green, IEF down = yield up",
@@ -1033,6 +1059,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 156
+TOTAL = 159
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

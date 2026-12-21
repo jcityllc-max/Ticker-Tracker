@@ -877,6 +877,7 @@ def _section3(tickers, states, now, hold_text) -> str:
 
 CSS = """
 /* header dots (Management Action), ticker cell (setup / lock), flash alerts - user's requests */
+.hdr{position:sticky;top:0;z-index:5;background:#f6f7f9;padding:2px 0 1px;border-bottom:1px solid #d9dde5}
 .dots{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px}
 .dot{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;
   font-weight:700;color:#fff;text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.25)}
@@ -903,7 +904,7 @@ h1{font-size:20px;margin:0 0 4px} h2{font-size:16px;margin:22px 0 6px}
 .meta{color:#5b6475;font-size:13px;margin-bottom:8px}
 table{border-collapse:collapse;width:100%;background:#fff;font-size:12.5px}
 th,td{border:1px solid #d9dde5;padding:5px 7px;vertical-align:top;text-align:left}
-th{background:#eef1f6;font-weight:600;position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px #c5cbd6}
+th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index:2;box-shadow:inset 0 -1px #c5cbd6}
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
@@ -954,7 +955,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-{dots_html(tickers, states, trackers)}
+<div class="hdr" id="hdr">{dots_html(tickers, states, trackers)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
 data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
@@ -994,7 +995,12 @@ Hold (under a met trigger, for a buy made now): opt = options, stk = stock; "15m
 take-profit then 2 more minutes; "3-6m" = stock held 3 min, then Climax, out at 6 min; stops always apply (options -30%,
 stock -5%); profit floors from 09:50 for buys made 09:33-09:59 (and stock 15:30-15:57).
 This page is information only; orders are placed only by a paper or live session.</div>
-<script>{ALERT_JS}</script>
+<script>{ALERT_JS}
+(function(){{var h=document.getElementById('hdr');function f(){{document.documentElement.style.setProperty('--hdr',h.offsetHeight+'px')}}
+f();window.addEventListener('resize',f);
+ // keep the scroll position through the automatic refresh (user's request)
+ try{{var y=sessionStorage.getItem('ta_scroll');if(y!==null)window.scrollTo(0,+y)}}catch(e){{}}
+ window.addEventListener('beforeunload',function(){{try{{sessionStorage.setItem('ta_scroll',window.scrollY)}}catch(e){{}}}})}})();</script>
 </body></html>
 """
 

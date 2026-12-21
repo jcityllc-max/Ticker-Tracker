@@ -332,12 +332,67 @@ def _index_prev(sym: str, value: float, today, path: str) -> float | None:
 def _index_rows(obj) -> list[dict]:
     """Every dict with an instrument_id and a value anywhere in the response (its exact shape is not documented)."""
     if isinstance(obj, dict):
-        if obj.get("instrument_id") and "value" in obj:
+        if (obj.get("instrument_id") or obj.get("symbol")) and "value" in obj:
             return [obj]
         return [r for v in obj.values() for r in _index_rows(v)]
     if isinstance(obj, list):
         return [r for v in obj for r in _index_rows(v)]
     return []
+
+
+# Robinhood does not document its index market-data address; these are tried in order and the first that
+# answers with values is kept (`--check-trackers` prints what each one returns).
+_RH = "https://api.robinhood.com/"
+INDEX_URLS = (
+    ("marketdata/indexes/values/v1/", "ids"),
+    ("marketdata/indexes/values/v1/", "symbols"),
+    ("marketdata/indexes/v1/values/", "ids"),
+    ("marketdata/indexes/values/", "ids"),
+    ("marketdata/indexes/", "ids"),
+)
+_index_url: dict = {"i": None}
+
+
+def _index_try(path: str, key: str):
+    ids = ",".join(i for _, i in TRACK_INDEXES) if key == "ids" else ",".join(s for s, _ in TRACK_INDEXES)
+    r = ex.rh.helper.SESSION.get(_RH + path, params={key: ids}, timeout=10)   # direct: robin_stocks prints failures
+    return r
+
+
+def _index_values() -> dict:
+    """{instrument_id: value} from the first index address that answers with values."""
+    order = list(range(len(INDEX_URLS)))
+    if _index_url["i"] is not None:
+        order.remove(_index_url["i"]); order.insert(0, _index_url["i"])
+    for i in order:
+        try:
+            r = _index_try(*INDEX_URLS[i])
+            if r.status_code != 200:
+                continue
+            rows = _index_rows(r.json())
+            by_sym = {s: iid for s, iid in TRACK_INDEXES}
+            vals = {(row.get("instrument_id") if row.get("instrument_id") in by_sym.values()
+                     else by_sym.get(str(row.get("symbol", "")).upper(), row.get("instrument_id"))): ex._price(row.get("value"))
+                    for row in rows}
+            if any(v for v in vals.values()):
+                _index_url["i"] = i
+                return vals
+        except Exception:
+            continue
+    return {}
+
+
+def check_trackers() -> int:
+    """--check-trackers: log in and show what each index address returns (market data only, no account data)."""
+    ex.ensure_login()
+    for path, key in INDEX_URLS:
+        try:
+            r = _index_try(path, key)
+            print(f"{path} ?{key}= -> HTTP {r.status_code}: {r.text[:300]}")
+        except Exception as e:
+            print(f"{path} ?{key}= -> {type(e).__name__}: {str(e)[:120]}")
+    print("values used:", _index_values() or "none")
+    return 0
 
 
 def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
@@ -347,11 +402,7 @@ def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
         return _track_cache["data"]
     out = []
     try:
-        ids = ",".join(i for _, i in TRACK_INDEXES)
-        r = ex.rh.helper.SESSION.get("https://api.robinhood.com/marketdata/indexes/values/v1/", params={"ids": ids}, timeout=10)
-        r.raise_for_status()                       # (direct call: robin_stocks would print every failure to the console)
-        res = r.json()
-        vals = {r["instrument_id"]: ex._price(r.get("value")) for r in _index_rows(res)}
+        vals = _index_values()
         for sym, iid in TRACK_INDEXES:
             v = vals.get(iid)
             out.append({"sym": sym, "value": v, "prev": _index_prev(sym, v, now.date(), path) if v else None})
@@ -365,6 +416,13 @@ def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
             out.append({"sym": sym, "value": v, "prev": ex._price(r.get("adjusted_previous_close") or r.get("previous_close"))})
     except Exception:
         out += [{"sym": sym, "value": None, "prev": None} for sym in TRACK_STOCKS]
+    # keep each tracker's last good value so a failed read never blanks the dot (user: "should be permanent")
+    last = _track_cache.setdefault("last", {})
+    for t in out:
+        if t.get("value") is not None:
+            last[t["sym"]] = dict(t)
+        elif t["sym"] in last:
+            t.update(value=last[t["sym"]]["value"], prev=t.get("prev") or last[t["sym"]].get("prev"))
     _track_cache.update(at=now.timestamp(), data=out)
     return out
 

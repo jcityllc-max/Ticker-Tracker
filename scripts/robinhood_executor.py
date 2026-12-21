@@ -1158,8 +1158,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--setup-phone", action="store_true", help="generate ntfy topic names for phone approvals")
     parser.add_argument("--check-live", action="store_true",
                         help="log in, show the account, and test a phone approval round trip; places NO orders")
+    parser.add_argument("--check-trackers", action="store_true",
+                        help="log in and show what Robinhood returns for the VIX / NDX tracker dots; places NO orders")
     args = parser.parse_args(argv)
 
+    if args.check_trackers:
+        import take_action_session  # needs pandas/numpy
+        return take_action_session.check_trackers()
     if args.setup_phone:
         return _setup_phone()
     if args.check_live:
