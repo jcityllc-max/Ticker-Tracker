@@ -960,7 +960,42 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .gmap{margin-top:2pt;padding-top:2pt;border-top:1px dotted #c5cbd6;font-size:8.5pt}
 .vdot{font-size:12pt;line-height:1}.vdot.green,.skew.green{color:#138a36}.vdot.red,.skew.red{color:#c62828}.vdot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
+
+/* THEMES (user's request, Dec 21 2026: too bright on the extended monitor): Light (default) / Dim / Dark, picked with
+   the buttons in the header bar and remembered by the browser (localStorage ta_theme) */
+.thm{float:right;font-size:11px;color:#5b6475}.thm button{font-size:11px;margin-left:3px;padding:1px 7px;border:1px solid #9aa3b2;
+  border-radius:9px;background:transparent;color:inherit;cursor:pointer}.thm button.on{background:#24324d;color:#fff;border-color:#24324d}
+html.t-dim body,html.t-dim .hdr{background:#bfc5ce}
+html.t-dim table,html.t-dim li,html.t-dim .volx{background:#d9dde3}
+html.t-dim th{background:#c8ced7}
+html.t-dim th,html.t-dim td{border-color:#a9b0bb}
+html.t-dark body,html.t-dark .hdr{background:#14181e;color:#e3e8ef}
+html.t-dark .hdr{border-bottom-color:#323a46}
+html.t-dark table,html.t-dark li,html.t-dark .volx{background:#1c222a;color:#e3e8ef}
+html.t-dark th{background:#262e39;color:#f1f4f8;box-shadow:inset 0 -1px #3a4350}
+html.t-dark th,html.t-dark td{border-color:#353e4a}
+html.t-dark .trail td,html.t-dark .smat td,html.t-dark .volx{border-color:#465061 !important}
+html.t-dark small,html.t-dark .meta,html.t-dark .legend,html.t-dark .note,html.t-dark .thm{color:#aab4c3}
+html.t-dark .muted{color:#8995a6}
+html.t-dark .callt,html.t-dark .th{color:#4fd67f}html.t-dark .putt{color:#ff7070}
+html.t-dark .green,html.t-dark .trail .green,html.t-dark .volx .green,html.t-dark .vdot.green,html.t-dark .skew.green{color:#4fd67f}
+html.t-dark .red,html.t-dark .trail .red,html.t-dark .volx .red,html.t-dark .vdot.red,html.t-dark .skew.red{color:#ff7070}
+html.t-dark .gray,html.t-dark .trail .gray,html.t-dark .volx .gray,html.t-dark .vdot.gray,html.t-dark .skew.gray{color:#9aa5b5}
+html.t-dark .news a{color:#86b8ff}html.t-dark .earn{color:#ffb25c}
+html.t-dark .mpos{background:#3a3218;color:#f3e7c4}
+html.t-dark td.tk-call-forming{background:#1f4d2f !important}html.t-dark td.tk-put-forming{background:#5a2626 !important}
+html.t-dark .r3,html.t-dark .skewc,html.t-dark .pcr,html.t-dark .gmap{border-top-color:#465061}
+html.t-dark .dot.trk{box-shadow:0 0 0 1px #5b6677}html.t-dark .thm button{border-color:#5b6677}html.t-dark .thm button.on{background:#e3e8ef;color:#14181e}
 """
+
+
+THEME_SWITCH = ("<div class='thm'>screen: <button data-t='light'>Light</button><button data-t='dim'>Dim</button>"
+                "<button data-t='dark'>Dark</button></div>"
+                "<script>(function(){var c=document.documentElement.className.replace('t-','')||'light';"
+                "document.querySelectorAll('.thm button').forEach(function(b){if(b.dataset.t===c)b.className='on';"
+                "b.onclick=function(){try{localStorage.setItem('ta_theme',b.dataset.t)}catch(e){}"
+                "document.documentElement.className='t-'+b.dataset.t;document.querySelectorAll('.thm button')"
+                ".forEach(function(x){x.className=x===b?'on':''})}})})()</script>")
 
 
 def _every(sec) -> str:
@@ -978,13 +1013,14 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="{int(refresh_s)}">
-<title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style></head><body>
+<title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style>
+<script>try{{document.documentElement.className='t-'+(localStorage.getItem('ta_theme')||'light')}}catch(e){{}}</script></head><body>
 <script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-<div class="hdr" id="hdr">{dots_html(tickers, states, trackers, pre)}</div>
+<div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21e · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21f · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

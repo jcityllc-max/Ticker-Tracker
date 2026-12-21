@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `162/162 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `163/163 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -284,7 +284,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   change vs the prior close (`.dchg`). The vol/OI marker in the DMX column is `.vdot` (small, after the lean text). VIX up = red. A failed read keeps
   the last good value (`_track_cache["last"]`). The dots + legend are a FIXED header bar (`.hdr` position:fixed, body padded by JS; sticky did not hold on the
   user's PC; table headers sit under it
-  via `--hdr`), and the page keeps its scroll position through the auto refresh (sessionStorage `ta_scroll`). Tracking
+  via `--hdr`), and the page keeps its scroll position through the auto refresh (sessionStorage `ta_scroll`). SCREEN THEMES (user's request, Dec 21 2026: too bright on the extended monitor): Light (default) / Dim / Dark buttons top right of the header bar (`THEME_SWITCH`, `html.t-dim` / `html.t-dark` CSS), remembered per browser (localStorage `ta_theme`). Tracking
   only, never traded or used for signals.
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
