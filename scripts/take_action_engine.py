@@ -17,7 +17,8 @@ EST = ZoneInfo("America/New_York")
 
 WATCHLIST = [
     "META", "TSLA", "AMD", "SOXL", "NVDA", "MU",
-    "MSFT", "NBIS", "AVGO", "ZS", "CRWD", "MRVL"
+    "MSFT", "NBIS", "AVGO", "ZS", "CRWD", "MRVL",
+    "ANT",   # user added Dec 21 2026 (listed ~Nov 16 2026: 50 / 200-day SMAs n/a until enough history)
 ]
 
 # Dynamic 3-Regime Range Engine Multipliers

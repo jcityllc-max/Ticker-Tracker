@@ -4,4 +4,4 @@ rem Needs LIVE_AUTO_START=yes in .env. Every buy still waits for Approve on your
 rem Edit the tickers / --qty below. Output is added to logs\auto_live.txt.
 cd /d "%~dp0"
 if not exist logs mkdir logs
-py scripts\robinhood_executor.py --live --take-action --stock --engine regime --auto-start --tickers TSLA SOXL --qty 1 >> logs\auto_live.txt 2>&1
+py scripts\robinhood_executor.py --live --take-action --stock --engine regime --auto-start --tickers TSLA SOXL ANT --qty 1 >> logs\auto_live.txt 2>&1

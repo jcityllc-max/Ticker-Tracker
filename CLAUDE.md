@@ -5,7 +5,7 @@ Automated 0DTE options scalping on Robinhood. Three ways to get trade signals:
 - **Take Action engine (the user's own strategy, primary, paper only so far):**
   `scripts/take_action_engine.py` is the user's Automated Take Action Report (DMX score, ADX,
   volume velocity, zero-gamma / GEX, 24H vs same-day anchor, Buy / Reversal / Exit Fast / Wait
-  state machine) on the 12-ticker `WATCHLIST`. `scripts/take_action_session.py` feeds it
+  state machine) on the 13-ticker `WATCHLIST` (ANT added Dec 21 2026, also in `start_live_stock.bat`). `scripts/take_action_session.py` feeds it
   Robinhood data and paper-trades its actions. The engine file is the user's code: keep edits
   minimal and marked (`TRIGGER LOCK`, `RECONSTRUCTED`). Its pasted copy was cut off at the
   final `Wait` branch, which was rebuilt; ask the user for the real ending if it matters.
