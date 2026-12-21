@@ -269,7 +269,7 @@ def trackers_html(trackers: list[dict] | None) -> str:
                 ch = (v / p - 1) * 100
                 good = ch < 0 if t["sym"] == "VIX" else ch > 0      # VIX rising = fear = red
                 cls = "gray" if abs(ch) < 0.005 else "green" if good else "red"
-                body = f"{num}<br><span class='{cls}'>{ch:+.2f}%</span>"
+                body = f"{num}<br><span class='{cls}'>{ch:+.2f}%</span>" + ("<br><small>since open</small>" if t.get("ref") == "open" else "")
             else:
                 body, cls = f"{num}<br><span class='gray'>—</span>", "gray"
             if t["sym"] == "IEF" and p:
@@ -602,9 +602,11 @@ def macro_html(macro: dict | None, now: datetime) -> str:
         out.append("<b class='earn'>MACRO TODAY</b>: " + " · ".join(f"{_e(e['label'])} {e['time']}" for e in today))
     else:
         out.append("<small>Macro today: no major US releases</small>")
-    if later:
-        n = later[0]
-        out.append(f"<small>Next macro: {_e(n['label'])} {n['date']:%a %b %d} {n['time']}</small>")
+    if later:   # every major release in the next days, not only the next one (user: it seemed stuck on one)
+        out.append("<small>Coming up: " + " · ".join(f"{_e(e['label'])} {e['date']:%a %b %d} {e['time']}"
+                                                    for e in later[:6]) + "</small>")
+    else:
+        out.append("<small>No major US releases in the next 7 days on the FRED calendar</small>")
     return "<br>".join(out)
 
 
@@ -966,7 +968,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

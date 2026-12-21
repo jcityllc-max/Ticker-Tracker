@@ -392,38 +392,103 @@ def check_trackers() -> int:
         except Exception as e:
             print(f"{path} ?{key}= -> {type(e).__name__}: {str(e)[:120]}")
     print("values used:", _index_values() or "none")
+    for path, extra in INDEX_HIST_URLS:
+        try:
+            r = _hist_try(path, extra)
+            print(f"{path} {extra} -> HTTP {r.status_code}: {r.text[:200]}")
+        except Exception as e:
+            print(f"{path} -> {type(e).__name__}: {str(e)[:120]}")
+    print("previous closes used:", _index_prev_closes(ex._now()) or "none (dots use the change since the open)")
     return 0
 
 
-FRED_SERIES = {"VIX": "VIXCLS", "NDX": "NASDAQ100"}   # FRED daily closes = the indexes' previous close
-FRED_OBS_URL = "https://api.stlouisfed.org/fred/series/observations"
+INDEX_HIST_URLS = (   # Robinhood daily index history (undocumented address; tried in order, first that answers kept)
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "span": "month"}),
+    ("marketdata/indexes/historicals/v1/", {"interval": "day", "span": "week"}),
+    ("marketdata/indexes/historicals/", {"interval": "day", "span": "month"}),
+)
+_index_hist_url: dict = {"i": None}
 
 
-def _fred_prev_closes(now: datetime, get=None) -> dict:
-    """{'VIX': close, 'NDX': close} of the last day before today, from FRED with the user's FRED_API_KEY;
-    once a day (retried after 15 min on failure); {} without a key. Never raises, never shows the key."""
-    c = _track_cache.setdefault("fred", {"day": None, "at": 0.0, "vals": {}})
+def _hist_try(path: str, extra: dict):
+    ids = ",".join(i for _, i in TRACK_INDEXES)
+    return ex.rh.helper.SESSION.get(_RH + path, params=dict(extra, ids=ids), timeout=10)
+
+
+def _closes_from_hist(obj, today) -> dict:
+    """{instrument_id: close} = the last real (not interpolated) daily bar before today."""
+    out = {}
+    def walk(o):
+        if isinstance(o, dict):
+            if isinstance(o.get("bars"), list) and (o.get("instrument_id") or o.get("symbol")):
+                iid = o.get("instrument_id") or dict(TRACK_INDEXES).get(str(o.get("symbol", "")).upper())
+                best = None
+                for b in o["bars"]:
+                    d = str(b.get("begins_at", ""))[:10]
+                    v = ex._price(b.get("close_value") or b.get("close_price") or b.get("close"))
+                    if b.get("interpolated") or not v or d >= today.isoformat():
+                        continue
+                    if best is None or d > best[0]:
+                        best = (d, v)
+                if best and iid:
+                    out[iid] = best[1]
+                return
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for v in o:
+                walk(v)
+    walk(obj)
+    return out
+
+
+def _index_prev_closes(now: datetime) -> dict:
+    """{'VIX': close, 'NDX': close} of the previous session from Robinhood's daily index history; once a day
+    (retried every 15 min until it answers). {} if unreachable (the dots then use the change since the open)."""
+    c = _track_cache.setdefault("hist", {"day": None, "at": 0.0, "vals": {}})
     if c["day"] == now.date() or now.timestamp() - c["at"] < NEWS_REFRESH_S:
         return c["vals"]
     c["at"] = now.timestamp()
-    key = os.getenv("FRED_API_KEY", "").strip()
-    if not key:
-        return c["vals"]
-    vals = {}
-    for sym, series in FRED_SERIES.items():
+    order = list(range(len(INDEX_HIST_URLS)))
+    if _index_hist_url["i"] is not None:
+        order.remove(_index_hist_url["i"]); order.insert(0, _index_hist_url["i"])
+    for i in order:
         try:
-            data = (get or _http_get_json)(FRED_OBS_URL, {"series_id": series, "api_key": key, "file_type": "json",
-                                                          "sort_order": "desc", "limit": 10})
-            for o in data.get("observations") or []:
-                if str(o.get("date", "")) < now.date().isoformat() and o.get("value") not in (None, "", "."):
-                    vals[sym] = float(o["value"])
-                    break
+            r = _hist_try(*INDEX_HIST_URLS[i])
+            if r.status_code != 200:
+                continue
+            by_id = _closes_from_hist(r.json(), now.date())
+            vals = {sym: by_id[iid] for sym, iid in TRACK_INDEXES if iid in by_id}
+            if vals:
+                _index_hist_url["i"] = i
+                c.update(day=now.date(), vals=vals)
+                return vals
         except Exception:
             continue
-    if len(vals) == len(FRED_SERIES):
-        c["day"] = now.date()
-    c["vals"] = vals or c["vals"]
     return c["vals"]
+
+
+def _open_ref(sym: str, value: float, now: datetime, path: str) -> float | None:
+    """Fallback reference: the first reading at or after 9:30 today (kept in the index file)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        book = {}
+    e = (book.get("_open") or {}).get(sym)
+    if e and e.get("date") == now.date().isoformat():
+        return e.get("value")
+    if now.time() >= dtime(9, 30) and value:
+        book.setdefault("_open", {})[sym] = {"date": now.date().isoformat(), "value": value}
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            with open(path + ".tmp", "w", encoding="utf-8") as f:
+                json.dump(book, f)
+            os.replace(path + ".tmp", path)
+        except Exception:
+            pass
+        return value
+    return None
 
 
 def fetch_trackers(now: datetime, path: str | None = None) -> list[dict]:
@@ -435,11 +500,13 @@ def fetch_trackers(now: datetime, path: str | None = None) -> list[dict]:
     out = []
     try:
         vals = _index_values()
-        fred = _fred_prev_closes(now)
+        closes = _index_prev_closes(now)
         for sym, iid in TRACK_INDEXES:
             v = vals.get(iid)
-            own = _index_prev(sym, v, now.date(), path) if v else None
-            out.append({"sym": sym, "value": v, "prev": fred.get(sym) or own})
+            if closes.get(sym):
+                out.append({"sym": sym, "value": v, "prev": closes[sym], "ref": "close"})
+            else:   # user: the change since the opening bell only when the history can't be reached
+                out.append({"sym": sym, "value": v, "prev": _open_ref(sym, v, now, path) if v else None, "ref": "open"})
     except Exception:
         out = [{"sym": sym, "value": None, "prev": None} for sym, _ in TRACK_INDEXES]
     try:
@@ -463,7 +530,8 @@ def fetch_trackers(now: datetime, path: str | None = None) -> list[dict]:
         if t.get("value") is not None:
             last[t["sym"]] = dict(t)
         elif t["sym"] in last:
-            t.update(value=last[t["sym"]]["value"], prev=t.get("prev") or last[t["sym"]].get("prev"))
+            t.update(value=last[t["sym"]]["value"], prev=t.get("prev") or last[t["sym"]].get("prev"),
+                     ref=t.get("ref") or last[t["sym"]].get("ref"))
     try:
         with open(path, encoding="utf-8") as f:
             book = json.load(f)
@@ -624,6 +692,9 @@ def _http_get_json(url: str, params: dict) -> dict:
     return r.json()
 
 
+MACRO_PAGES = 5
+
+
 def fetch_macro(today, key: str, get=None) -> list[dict]:
     """Major US macro releases from FRED, today through MACRO_DAYS_AHEAD days:
     [{'date', 'label', 'time'}], soonest first. Raises on failure with a message free of the key."""
@@ -632,12 +703,18 @@ def fetch_macro(today, key: str, get=None) -> list[dict]:
               "realtime_end": f"{today + timedelta(days=MACRO_DAYS_AHEAD):%Y-%m-%d}",
               "include_release_dates_with_no_data": "true", "order_by": "release_date",
               "sort_order": "asc", "limit": 1000}
-    try:
-        data = get(FRED_URL, params)
-    except Exception as e:  # a library error can echo the request URL (with the key): drop its text
-        raise RuntimeError(str(e) if str(e).startswith("FRED HTTP") else f"FRED request failed ({type(e).__name__})") from None
+    rows = []
+    for page in range(MACRO_PAGES):   # FRED caps a page at 1000 rows: a week of all releases can be more, so page through
+        try:
+            data = get(FRED_URL, dict(params, offset=page * 1000))
+        except Exception as e:  # a library error can echo the request URL (with the key): drop its text
+            raise RuntimeError(str(e) if str(e).startswith("FRED HTTP") else f"FRED request failed ({type(e).__name__})") from None
+        got = (data or {}).get("release_dates") or []
+        rows += got
+        if len(got) < 1000:
+            break
     events, seen = [], set()
-    for r in (data or {}).get("release_dates") or []:
+    for r in rows:
         name = str(r.get("release_name") or "")
         try:
             d = datetime.strptime(str(r.get("date"))[:10], "%Y-%m-%d").date()

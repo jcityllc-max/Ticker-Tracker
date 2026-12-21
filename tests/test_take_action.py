@@ -886,7 +886,7 @@ ok("trackers keep their last good value when a read fails (never blank once seen
    _t1[0]["value"] == 17.5 and _t2[0]["value"] == 17.5 and _t2[1]["value"] is None, (_t1, _t2))
 _html = tar_.render_html([], {}, at(10, 0), trackers=_t2)
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21c" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21d" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -897,15 +897,27 @@ ok("market trackers: index prior close kept from the previous day; VIX up red, N
 # ticker dots carry the dollar change; VIX / NDX prior close from FRED (VIXCLS / NASDAQ100)
 _sd = {"row": {"live_spot": 403.63, "prior_close": 400.0, "signal_code": "WAIT"}}
 _dd = tar_.dots_html(["TSLA", "NVDA"], {"TSLA": _sd}, None, {"NVDA": {"spot": 180.0, "prior_close": 181.5}})
-os.environ["FRED_API_KEY"] = "test-key"
-tas._track_cache["fred"] = {"day": None, "at": 0.0, "vals": {}}
-_obs = {"VIXCLS": [{"date": "2026-12-09", "value": "18.0"}, {"date": "2026-12-08", "value": "17.25"}],
-        "NASDAQ100": [{"date": "2026-12-08", "value": "."}, {"date": "2026-12-07", "value": "27500.5"}]}
-_fp = tas._fred_prev_closes(at(10, 0), get=lambda url, params: {"observations": _obs[params["series_id"]]})
-del os.environ["FRED_API_KEY"]; tas._track_cache["fred"] = {"day": None, "at": 0.0, "vals": {}}
-ok("ticker dots show the dollar change; FRED gives VIX / NDX the previous close (today and '.' skipped)",
+class _HR:
+    status_code = 200
+    def json(self):
+        return {"results": [{"instrument_id": tas.TRACK_INDEXES[0][1], "bars": [
+            {"begins_at": "2026-12-07T00:00:00Z", "close_value": "17.0"}, {"begins_at": "2026-12-08T00:00:00Z", "close_value": "17.25"},
+            {"begins_at": "2026-12-09T00:00:00Z", "close_value": "18.0"}]},
+            {"instrument_id": tas.TRACK_INDEXES[1][1], "bars": [
+            {"begins_at": "2026-12-07T00:00:00Z", "close_value": "27500.5"},
+            {"begins_at": "2026-12-08T00:00:00Z", "close_value": "27400", "interpolated": True}]}]}
+_orig_ht = tas._hist_try
+tas._hist_try = lambda path, extra: _HR()
+tas._track_cache["hist"] = {"day": None, "at": 0.0, "vals": {}}
+_fp = tas._index_prev_closes(at(10, 0))
+tas._hist_try = _orig_ht; tas._track_cache["hist"] = {"day": None, "at": 0.0, "vals": {}}
+_ob = os.path.join(tempfile.mkdtemp(), "ic.json")
+_o1 = tas._open_ref("VIX", 18.4, at(9, 20), _ob); _o2 = tas._open_ref("VIX", 18.5, at(9, 31), _ob)
+_o3 = tas._open_ref("VIX", 19.0, at(10, 5), _ob)
+ok("ticker dots show the dollar change; Robinhood index history gives VIX / NDX the previous close (today and "
+   "interpolated bars skipped); else the first reading from 9:30 is the reference",
    "TSLA<span class='dchg'>+$3.63</span>" in _dd and "NVDA<span class='dchg'>−$1.50</span>" in _dd
-   and _fp == {"VIX": 17.25, "NDX": 27500.5}, (_dd, _fp))
+   and _fp == {"VIX": 17.25, "NDX": 27500.5} and _o1 is None and _o2 == 18.5 and _o3 == 18.5, (_dd, _fp, _o1, _o2, _o3))
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -1005,10 +1017,10 @@ ok("macro: a failure never echoes the FRED key", err and "SECRETKEY123" not in e
 mh = tar.macro_html({"events": mac}, at(9, 0))
 ok("macro: driver column shows today's releases and the next one",
    "MACRO TODAY</b>: CPI inflation 8:30 AM · Jobless claims 8:30 AM" in mh
-   and "Next macro: FOMC rate decision Thu Dec 10 2:00 PM" in mh, mh)
+   and "Coming up: FOMC rate decision Thu Dec 10 2:00 PM · JOLTS job openings Fri Dec 11 10:00 AM" in mh, mh)
 mh2 = tar.macro_html({"events": mac[2:]}, at(9, 0))
 ok("macro: a quiet day says so and still shows the next release",
-   "no major US releases" in mh2 and "Next macro: FOMC rate decision" in mh2, mh2)
+   "no major US releases" in mh2 and "Coming up: FOMC rate decision" in mh2, mh2)
 calls_m, said_m, sts = [], [], {"AAA": tas.new_state(), "BBB": tas.new_state()}
 orig_fetch = tas.fetch_macro
 def flaky(today, key, get=None):

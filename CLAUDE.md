@@ -280,9 +280,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   never raises): dark dots on the far right of the header: VIX and NDX (Robinhood index values,
   `_index_values` tries the `INDEX_URLS` addresses in order and keeps the first that answers with values -
   undocumented, showed n/a on Dec 21 2026 with the first guess; `--check-trackers` prints what each returns - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
-  Treasury yield; IEF up = yield down). Index quotes have no previous close: FRED daily closes (`_fred_prev_closes`, VIXCLS / NASDAQ100,
-  user's FRED_API_KEY, once a day) give it; fallback `_index_prev` keeps each day's last value in `logs/index_close.json`.
-  Last good tracker values are also saved there (`_last`) so restarts never blank a dot. Ticker dots show the dollar
+  Treasury yield; IEF up = yield down). Index quotes have no previous close: Robinhood's daily index history gives it (`_index_prev_closes`, the `INDEX_HIST_URLS` addresses, last non-interpolated daily close before today, once a day; user's choice Dec 21 2026 - FRED dropped for the trackers as unreliable); only if that history can't be reached the dot shows the change since the opening bell (`_open_ref`: first reading at/after 9:30, kept in `logs/index_close.json` under `_open`, labelled "since open"). Last good tracker values are also saved there (`_last`) so restarts never blank a dot. Ticker dots show the dollar
   change vs the prior close (`.dchg`). The vol/OI marker in the DMX column is `.vdot` (small, after the lean text). VIX up = red. A failed read keeps
   the last good value (`_track_cache["last"]`). The dots + legend are a FIXED header bar (`.hdr` position:fixed, body padded by JS; sticky did not hold on the
   user's PC; table headers sit under it
@@ -302,7 +300,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   request): FRED `fred/releases/dates` with the user's own `FRED_API_KEY` from `.env`
   (`fetch_macro`), once a day for all tickers (retried after 15 min on failure), filtered to the
   major US releases in `MACRO_RELEASES` (FRED gives dates only; times shown are the usual ET
-  release times); the column shows today's releases and the next one. No key -> "add
+  release times); the column shows today's releases and every major release coming up in the next 7 days ("Coming up: ..."; it looked stuck on jobless claims); results are paged (`MACRO_PAGES`, 1000 rows a page) so a busy week is not cut off. No key -> "add
   FRED_API_KEY to .env". The key must never appear in a log line, an error or the page (request
   errors are replaced by a generic message). Never show the engine's placeholder driver text
   as if it were data.
