@@ -855,6 +855,18 @@ ok("dots coloured by Management Action, ticker cell by lock, alerts for fresh se
    and "class='tk'" in tar_.ticker_cell("ZZZ", {})
    and [a["kind"] for a in _al] == ["call-locked", "put-forming"] and "LOCKED" in _al[0]["text"]
    and "setup forming" in _al[1]["text"], (_al, _dh))
+# market trackers on the far right of the header dots (user's request): VIX / NDX index values, IEF quote
+_tf = os.path.join(tempfile.mkdtemp(), "ic.json")
+_p1 = tas._index_prev("VIX", 17.0, at(9, 0).date(), _tf)                       # first day: no prior close
+_p2 = tas._index_prev("VIX", 17.5, at(9, 0).date(), _tf)                       # same day: still none, last = 17.5
+_p3 = tas._index_prev("VIX", 18.0, (at(9, 0) + timedelta(days=1)).date(), _tf)  # next day: prior close = 17.5
+_rows = tas._index_rows({"data": {"quotes": [{"instrument_id": "a", "value": "17.47"}]}, "x": [{"instrument_id": "b", "value": "1"}]})
+_th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
+                           {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
+ok("market trackers: index prior close kept from the previous day; VIX up red, NDX up green, IEF down = yield up",
+   _p1 is None and _p2 is None and _p3 == 17.5 and [r["instrument_id"] for r in _rows] == ["a", "b"]
+   and "<b>VIX</b>18.00<br><span class='red'>+2.86%" in _th2 and "<b>NDX</b>27,783<br><span class='green'>+1.03%" in _th2
+   and "yield ↑" in _th2 and "n/a" in _th2 and tar_.trackers_html(None) == "", _th2)
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -1021,6 +1033,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:0" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 155
+TOTAL = 156
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

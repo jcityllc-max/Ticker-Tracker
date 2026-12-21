@@ -230,7 +230,7 @@ def ticker_cell(sym: str, st: dict) -> str:
     return f"<td id='tk-{_e(sym)}' class='tk{' tk-' + k if k else ''}'><b>{_e(sym)}</b></td>"
 
 
-def dots_html(tickers, states) -> str:
+def dots_html(tickers, states, trackers: list[dict] | None = None) -> str:
     """Header strip (user's request): every ticker as a round dot coloured by its Management Action; click = its row."""
     out = []
     for sym in tickers:
@@ -238,7 +238,36 @@ def dots_html(tickers, states) -> str:
         k = mgmt_kind(st, st.get("row"))
         out.append(f"<a class='dot m-{k}' href='#tk-{_e(sym)}' title='{_e(sym)}: {MGMT_LABEL[k]}'>{_e(sym)}</a>")
     legend = " ".join(f"<span class='lg'><i class='m-{k}'></i>{v}</span>" for k, v in MGMT_LABEL.items())
-    return f"<div class='dots'>{''.join(out)}</div><div class='legend'>{legend}</div>"
+    return (f"<div class='dots'>{''.join(out)}{trackers_html(trackers)}</div><div class='legend'>{legend}"
+            "<span class='lg trk-note'>right: market trackers, not traded</span></div>")
+
+
+TRACK_LABEL = {"VIX": ("VIX", "fear gauge"), "NDX": ("NDX", "Nasdaq-100"), "IEF": ("10Y", "IEF · price ↑ = yield ↓")}
+
+
+def trackers_html(trackers: list[dict] | None) -> str:
+    """Far right of the header dots (user's request): VIX, Nasdaq-100, 10-year (IEF). Tracking only, never traded."""
+    if trackers is None:
+        return ""
+    cells = []
+    for t in trackers:
+        name, tip = TRACK_LABEL.get(t["sym"], (t["sym"], ""))
+        v, p = t.get("value"), t.get("prev")
+        if v is None:
+            body, cls = "n/a", "gray"
+        else:
+            num = f"{v:,.0f}" if v >= 1000 else f"{v:,.2f}"
+            if p:
+                ch = (v / p - 1) * 100
+                good = ch < 0 if t["sym"] == "VIX" else ch > 0      # VIX rising = fear = red
+                cls = "gray" if abs(ch) < 0.005 else "green" if good else "red"
+                body = f"{num}<br><span class='{cls}'>{ch:+.2f}%</span>"
+            else:
+                body, cls = f"{num}<br><span class='gray'>—</span>", "gray"
+            if t["sym"] == "IEF" and p:
+                body += f"<br><small>yield {'↓' if v > p else '↑' if v < p else '='}</small>"
+        cells.append(f"<div class='dot trk' title='{_e(tip)} (tracking only, not traded)'><b>{name}</b>{body}</div>")
+    return f"<div class='trks'>{''.join(cells)}</div>"
 
 
 ALERT_RECENT_S = 300   # only events detected in the last 5 min raise a flash alert
@@ -854,6 +883,10 @@ CSS = """
 .m-buy_call{background:#138a36}.m-buy_put{background:#c62828}.m-ready_call{background:#7cc98f;color:#0d3d1b}
 .m-ready_put{background:#ef9a9a;color:#5c1010}.m-watch{background:#f2c200;color:#3d3000}.m-tp{background:#7b3fb5}
 .m-wait{background:#9aa3b2}
+.trks{margin-left:auto;display:flex;gap:8px}
+.dot.trk{width:66px;height:66px;background:#24324d;flex-direction:column;line-height:1.15;font-size:10.5px;text-align:center}
+.trk .green{color:#7ee2a0}.trk .red{color:#ff9a9a}.trk .gray{color:#c9d0dc}.trk small{color:#c9d0dc;font-size:9px}
+.trk-note{font-style:italic}
 .legend{font-size:11px;color:#5b6475;margin-bottom:6px}.lg{margin-right:10px;white-space:nowrap}
 .lg i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:3px;vertical-align:-1px}
 td.tk-call-locked{background:#138a36 !important;color:#fff}td.tk-put-locked{background:#c62828 !important;color:#fff}
@@ -908,7 +941,8 @@ def _every(sec) -> str:
 
 
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
-                hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None) -> str:
+                hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None,
+                trackers: list[dict] | None = None) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
     anchor = eng.resolve_dynamic_anchor(now)
@@ -920,7 +954,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-{dots_html(tickers, states)}
+{dots_html(tickers, states, trackers)}
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
 data: Robinhood live feed · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>

@@ -297,6 +297,78 @@ def fetch_spots(tickers: list[str], extended: bool = False) -> dict[str, float]:
     return out
 
 
+# Market trackers (user's request): shown as dots on the far right of the report header, never traded.
+# Robinhood has VIX and the Nasdaq-100 (NDX) as indexes; it has no Nasdaq Composite and no Treasury yield, so the
+# 10-year is tracked with IEF (7-10 yr Treasury ETF: price up = yields down).
+TRACK_INDEXES = (("VIX", "3b912aa2-88f9-4682-8ae3-e39520bdf4db"), ("NDX", "50c298f7-27a8-44a1-b049-ec153cf2892f"))
+TRACK_STOCKS = ("IEF",)
+TRACK_EVERY_S = 30
+TRACK_FILE = os.path.join("logs", "index_close.json")   # last index value per day -> tomorrow's prior close
+_track_cache: dict = {"at": 0.0, "data": None}
+
+
+def _index_prev(sym: str, value: float, today, path: str) -> float | None:
+    """Robinhood's index quote has no previous close: keep each day's last value and use the previous day's."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        book = {}
+    e = book.get(sym) or {}
+    if e.get("date") and e["date"] < today.isoformat():
+        e = {"prev_close": e.get("last"), "prev_date": e["date"]}
+    e.update(date=today.isoformat(), last=value)
+    book[sym] = e
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(book, f)
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass
+    return e.get("prev_close")
+
+
+def _index_rows(obj) -> list[dict]:
+    """Every dict with an instrument_id and a value anywhere in the response (its exact shape is not documented)."""
+    if isinstance(obj, dict):
+        if obj.get("instrument_id") and "value" in obj:
+            return [obj]
+        return [r for v in obj.values() for r in _index_rows(v)]
+    if isinstance(obj, list):
+        return [r for v in obj for r in _index_rows(v)]
+    return []
+
+
+def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
+    """[{sym, value, prev}] for VIX, NDX (Robinhood index values) and IEF (stock quote). Never raises;
+    refreshed at most every TRACK_EVERY_S."""
+    if _track_cache["data"] is not None and now.timestamp() - _track_cache["at"] < TRACK_EVERY_S:
+        return _track_cache["data"]
+    out = []
+    try:
+        ids = ",".join(i for _, i in TRACK_INDEXES)
+        r = ex.rh.helper.SESSION.get("https://api.robinhood.com/marketdata/indexes/values/v1/", params={"ids": ids}, timeout=10)
+        r.raise_for_status()                       # (direct call: robin_stocks would print every failure to the console)
+        res = r.json()
+        vals = {r["instrument_id"]: ex._price(r.get("value")) for r in _index_rows(res)}
+        for sym, iid in TRACK_INDEXES:
+            v = vals.get(iid)
+            out.append({"sym": sym, "value": v, "prev": _index_prev(sym, v, now.date(), path) if v else None})
+    except Exception:
+        out = [{"sym": sym, "value": None, "prev": None} for sym, _ in TRACK_INDEXES]
+    try:
+        q = {(r or {}).get("symbol", "").upper(): r for r in (ex.rh.stocks.get_quotes(list(TRACK_STOCKS)) or [])}
+        for sym in TRACK_STOCKS:
+            r = q.get(sym) or {}
+            v = ex._price(r.get("last_extended_hours_trade_price")) or ex._price(r.get("last_trade_price"))
+            out.append({"sym": sym, "value": v, "prev": ex._price(r.get("adjusted_previous_close") or r.get("previous_close"))})
+    except Exception:
+        out += [{"sym": sym, "value": None, "prev": None} for sym in TRACK_STOCKS]
+    _track_cache.update(at=now.timestamp(), data=out)
+    return out
+
+
 def fetch_intraday(tickers: list[str], now: datetime, forming: dict | None = None) -> dict[str, list[dict]]:
     """Completed 5-min candles per ticker. With `forming`, also fills it with each ticker's candle
     still forming (or None) for the 1-minute momentum readings."""
@@ -1277,8 +1349,12 @@ def write_report_page(path: str, tickers: list[str], states: dict, now: datetime
     except Exception:
         pass
     try:
+        try:
+            trackers = fetch_trackers(now)
+        except Exception:
+            trackers = None
         return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
-                                                            holds=holds))
+                                                            holds=holds, trackers=trackers))
     except Exception as e:
         ex._log(f"report not written: {e}")
         return ""

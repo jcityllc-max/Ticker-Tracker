@@ -46,7 +46,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `155/155 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `156/156 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -275,6 +275,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   activated trigger (trigger locked, trigger crossed, 3-Regime ACTIVE) detected in the last `ALERT_RECENT_S` 5 min pops
   at the top for 15 s, then again 1 min after the first ends (page JS + localStorage, so the 30 s refresh doesn't
   restart or lose it; stable alert ids). Display only.
+  MARKET TRACKERS (user's request, `trackers_html`, `fetch_trackers` in write_report_page, every `TRACK_EVERY_S` 30 s,
+  never raises): dark dots on the far right of the header: VIX and NDX (Robinhood index values,
+  `marketdata/indexes/values/v1/?ids=` - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
+  Treasury yield; IEF up = yield down). Index quotes have no previous close: `_index_prev` keeps each day's last value
+  in `logs/index_close.json`, so % vs prior close shows from the second day the report runs. VIX up = red. Tracking
+  only, never traded or used for signals.
   DEALER PIN / MAX PAIN (user's request, `pin_html`, `.pin`, bottom of the Session High–Low cell; `options_flow.dealer_pin`
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
   least, fetched strikes only (+/- CHAIN_STRIKE_PCT); nearest expiry): dealer pin shown from `PIN_FROM` 15:30; max pain
