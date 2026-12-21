@@ -9,6 +9,7 @@ os.environ.update(RH_USERNAME="u", RH_PASSWORD="p")
 import robinhood_executor as ex
 import ta_signals as ta
 import take_action_session as tas
+tas.FLOW_DIR = tempfile.mkdtemp()   # saved option-chain snapshots go to a temp dir in tests
 
 EST = ex.EST
 at = lambda h, m, s=0: datetime(2026, 12, 9, h, m, s, tzinfo=EST)   # a Wednesday

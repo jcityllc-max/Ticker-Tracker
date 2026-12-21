@@ -885,6 +885,18 @@ tas._index_values = _ot; ex.rh = _orh; tas._track_cache.update(at=0.0, data=None
 ok("trackers keep their last good value when a read fails (never blank once seen)",
    _t1[0]["value"] == 17.5 and _t2[0]["value"] == 17.5 and _t2[1]["value"] is None, (_t1, _t2))
 _html = tar_.render_html([], {}, at(10, 0), trackers=_t2)
+# saved option-chain snapshots survive a restart (user: walls / skew blanked after restarting the report)
+_fst = {"AAA": tas.new_state(), "BBB": tas.new_state()}
+_fst["AAA"]["flow"] = {"day": at(10, 0).date(), "open": {"t": at(9, 35)}, "snaps": [{"t": at(10, 0), "spot": 1.0, "c": {("call", 5.0): {"vol": 1.0}}}]}
+_fst["AAA"]["pcr"] = {"day": at(10, 0).date(), "open": None, "now": None, "hist": []}
+_fst["BBB"]["flow"] = {"day": at(9, 0).date() - timedelta(days=1), "open": None, "snaps": []}
+tas.save_flow(_fst, at(10, 0), "report")
+_new = {"AAA": tas.new_state(), "BBB": tas.new_state(), "CCC": tas.new_state()}
+_nr = tas.load_flow(_new, at(15, 0), "report")
+_none = tas.load_flow({"AAA": tas.new_state()}, at(15, 0), "session")
+ok("options flow: today's chain snapshots are saved and restored after a restart (yesterday's are not)",
+   _new["AAA"]["flow"]["snaps"][0]["c"][("call", 5.0)]["vol"] == 1.0 and _new["AAA"]["pcr"]["day"] == at(10, 0).date()
+   and not _new["BBB"].get("flow") and _none == 0, (_nr, _new["BBB"].get("flow")))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
@@ -1129,6 +1141,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 163
+TOTAL = 164
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

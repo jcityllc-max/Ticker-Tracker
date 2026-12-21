@@ -892,6 +892,7 @@ def refresh_info(tickers: list[str], states: dict, now: datetime, info_at: dict,
                 info["earnings_error"] = str(e)[:80]
 
 
+FLOW_DIR = "logs"   # today's option-chain snapshots (flow / skew / walls / put-call), kept so a restart doesn't lose them
 RANGE_LOG_DIR = "logs"   # remaining-day boundaries, one line per ticker per completed 5-min candle (for analysis)
 
 
@@ -947,6 +948,44 @@ def catalyst_mult(st: dict, now: datetime) -> tuple[float, str]:
 
 
 # ---------------------------------------------------------------- per-ticker state
+
+def _flow_file(now: datetime, kind: str) -> str:
+    return os.path.join(FLOW_DIR, f"flow_{kind}_{now:%Y-%m-%d}.pkl")
+
+
+def save_flow(states: dict, now: datetime, kind: str) -> None:
+    """Save today's option-chain snapshots and put/call readings (user: a restart after the update blanked the
+    walls / skew columns; Robinhood has no option-chain history to rebuild them). Never raises."""
+    import pickle
+    try:
+        data = {sym: {k: st[k] for k in ("flow", "pcr") if st.get(k) and st[k].get("day") == now.date()}
+                for sym, st in states.items()}
+        os.makedirs(FLOW_DIR, exist_ok=True)
+        tmp = _flow_file(now, kind) + ".tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump(data, f)
+        os.replace(tmp, _flow_file(now, kind))
+    except Exception:
+        pass
+
+
+def load_flow(states: dict, now: datetime, kind: str) -> int:
+    """Restore today's saved snapshots into fresh states (this program's own file). Returns tickers restored."""
+    import pickle
+    try:
+        with open(_flow_file(now, kind), "rb") as f:
+            data = pickle.load(f)
+    except Exception:
+        return 0
+    n = 0
+    for sym, saved in (data or {}).items():
+        if sym in states and saved:
+            for k, v in saved.items():
+                if v.get("day") == now.date() and not states[sym].get(k):
+                    states[sym][k] = v
+            n += 1
+    return n
+
 
 def new_state() -> dict:
     return {"call_since": None, "put_since": None, "call_lock": None, "put_lock": None,
@@ -1651,6 +1690,7 @@ def write_report_page(path: str, tickers: list[str], states: dict, now: datetime
             trackers = fetch_trackers(now)
         except Exception:
             trackers = None
+        save_flow(states, now, "report" if mode.startswith("report") else "session")
         return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
                                                             holds=holds, trackers=trackers))
     except Exception as e:
@@ -2174,6 +2214,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                       f"stop at est. -${max_daily_loss:,.0f}. Type STOP here to halt.", priority=3)
 
     states = {t: new_state() for t in tickers}
+    load_flow(states, ex._now(), "session")
     daily, daily_date, bars, bars_at = {}, None, {}, 0.0
     forming: dict = {}
     chains: dict[str, list] = {}
@@ -2323,6 +2364,8 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                 continue
             day = now.date()
             states = {t: new_state() for t in tickers}
+            if load_flow(states, now, "report"):
+                say("-", "FLOW", "restored today's option-chain snapshots saved before the restart")
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
             forming: dict = {}
             pre: dict[str, dict] = {}
