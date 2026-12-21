@@ -598,8 +598,10 @@ def _num(value) -> float | None:
         return None
 
 
-def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
-    """Nearest expiration's strikes near spot: [{'strike','type','gamma','oi'}] for the engine."""
+def fetch_chain_greeks(ticker: str, spot: float, need_gamma: bool = True) -> tuple[str, list[dict]]:
+    """Nearest expiration's strikes near spot: [{'strike','type','gamma','oi'}] for the engine.
+    need_gamma=False (after the close, flow / put-call only): contracts whose gamma Robinhood has blanked are kept
+    with gamma 0 (user, Dec 21 2026: after a restart some tickers never got their after-close snapshot)."""
     expiration = ex.nearest_expiration(ticker)
     inst = [i for i in ex.option_instruments(ticker, expiration)
             if abs(float(i["strike_price"]) / spot - 1) <= CHAIN_STRIKE_PCT and i.get("url")]
@@ -608,8 +610,9 @@ def fetch_chain_greeks(ticker: str, spot: float) -> tuple[str, list[dict]]:
     for md in ex.option_market_data_batch(list(by_url)):
         i = by_url.get(md.get("instrument"))
         gamma, oi = ex._price(md.get("gamma")), md.get("open_interest")
-        if i is None or gamma is None or oi in (None, ""):
+        if i is None or oi in (None, "") or (gamma is None and need_gamma):
             continue
+        gamma = gamma or 0.0
         vol = md.get("volume")
         rows.append({"strike": float(i["strike_price"]), "type": i["type"], "gamma": gamma, "oi": float(oi),
                      "vol": float(vol) if vol not in (None, "") else None,
@@ -2411,7 +2414,8 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                                 and now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
                             chain_at[sym] = now.timestamp()   # one snapshot of the day's final option volumes
                             try:
-                                rows = fetch_chain_greeks(sym, states[sym]["row"]["live_spot"] if states[sym]["row"] else spot)[1]
+                                rows = fetch_chain_greeks(sym, states[sym]["row"]["live_spot"] if states[sym]["row"] else spot,
+                                                          need_gamma=False)[1]
                                 update_pcr(states[sym], rows, now)
                                 flow.update_flow(states[sym], rows, spot, now)
                             except Exception as e:

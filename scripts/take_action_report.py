@@ -804,7 +804,8 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
             f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
-            f"<td>{_money(row['session_high'])} – {_money(row['session_low'])}{pin_html(st, row['live_spot'], now)}</td>"
+            f"<td class='shl'><span class='nw'>{_money(row['session_high'])} –</span><br><span class='nw'>{_money(row['session_low'])}</span>"
+            f"{pin_html(st, row['live_spot'], now)}</td>"
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · {band_note}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
@@ -947,6 +948,8 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
 .pin{margin-top:4pt;font-size:10pt;white-space:nowrap}
 .fspot{font-weight:bold;white-space:nowrap}
+/* Session High-Low column ~half as wide (user's request): shrink to its content, pin / max pain lines wrap */
+td.shl{width:1%;min-width:96px}.shl .nw{white-space:nowrap}.shl .pin{white-space:normal}
 .trail{border-collapse:collapse;margin-top:4pt;width:auto}
 .trail td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
 .trail .green{color:#138a36;font-weight:700}.trail .red{color:#c62828;font-weight:700}.trail .gray{color:#7d8590}
@@ -1020,7 +1023,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21f · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21g · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

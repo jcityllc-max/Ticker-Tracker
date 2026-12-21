@@ -517,6 +517,18 @@ finally:
     ex.rh = real
 ok("chain: nearest expiration, strikes within 8%, gamma/OI parsed", exp == "2026-12-09" and rows
    and all(abs(r["strike"] / 400 - 1) <= 0.08 for r in rows) and {r["type"] for r in rows} == {"call", "put"}, rows[:2])
+_saved = (ex.nearest_expiration, ex.option_instruments, ex.option_market_data_batch)
+ex.nearest_expiration = lambda t: "2026-12-24"
+ex.option_instruments = lambda t, e: [{"strike_price": "100", "type": "call", "url": "u1"}, {"strike_price": "100", "type": "put", "url": "u2"}]
+ex.option_market_data_batch = lambda urls: [{"instrument": "u1", "gamma": None, "open_interest": "50", "volume": "9"},
+                                            {"instrument": "u2", "gamma": "0.02", "open_interest": "40", "volume": "3"}]
+try:
+    _g1 = tas.fetch_chain_greeks("AAA", 100.0)[1]; _g2 = tas.fetch_chain_greeks("AAA", 100.0, need_gamma=False)[1]
+finally:
+    ex.nearest_expiration, ex.option_instruments, ex.option_market_data_batch = _saved
+ok("chain after the close: contracts with a blanked gamma still count for flow / put-call (gamma 0), not for the engine",
+   [r["type"] for r in _g1] == ["put"] and [(r["type"], r["gamma"], r["vol"]) for r in _g2] == [("call", 0.0, 9.0), ("put", 0.02, 3.0)],
+   (_g1, _g2))
 ok("daily: today's partial bar ignored; prior close and ATR(5) from completed days",
    daily["TSLA"]["prior_close"] == 400.0 and abs(daily["TSLA"]["atr_5"] - 4.0) < 1e-9, daily)
 
@@ -897,11 +909,13 @@ _none = tas.load_flow({"AAA": tas.new_state()}, at(15, 0), "session")
 ok("options flow: today's chain snapshots are saved and restored after a restart (yesterday's are not)",
    _new["AAA"]["flow"]["snaps"][0]["c"][("call", 5.0)]["vol"] == 1.0 and _new["AAA"]["pcr"]["day"] == at(10, 0).date()
    and not _new["BBB"].get("flow") and _none == 0, (_nr, _new["BBB"].get("flow")))
+ok("Session High-Low column about half as wide (user's request): high over low, shrinks to its content",
+   "td.shl{width:1%;min-width:96px}" in _html and ".shl .pin{white-space:normal}" in _html, "")
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21f" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21g" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1141,6 +1155,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 164
+TOTAL = 166
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
