@@ -395,17 +395,51 @@ def check_trackers() -> int:
     return 0
 
 
-def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
+FRED_SERIES = {"VIX": "VIXCLS", "NDX": "NASDAQ100"}   # FRED daily closes = the indexes' previous close
+FRED_OBS_URL = "https://api.stlouisfed.org/fred/series/observations"
+
+
+def _fred_prev_closes(now: datetime, get=None) -> dict:
+    """{'VIX': close, 'NDX': close} of the last day before today, from FRED with the user's FRED_API_KEY;
+    once a day (retried after 15 min on failure); {} without a key. Never raises, never shows the key."""
+    c = _track_cache.setdefault("fred", {"day": None, "at": 0.0, "vals": {}})
+    if c["day"] == now.date() or now.timestamp() - c["at"] < NEWS_REFRESH_S:
+        return c["vals"]
+    c["at"] = now.timestamp()
+    key = os.getenv("FRED_API_KEY", "").strip()
+    if not key:
+        return c["vals"]
+    vals = {}
+    for sym, series in FRED_SERIES.items():
+        try:
+            data = (get or _http_get_json)(FRED_OBS_URL, {"series_id": series, "api_key": key, "file_type": "json",
+                                                          "sort_order": "desc", "limit": 10})
+            for o in data.get("observations") or []:
+                if str(o.get("date", "")) < now.date().isoformat() and o.get("value") not in (None, "", "."):
+                    vals[sym] = float(o["value"])
+                    break
+        except Exception:
+            continue
+    if len(vals) == len(FRED_SERIES):
+        c["day"] = now.date()
+    c["vals"] = vals or c["vals"]
+    return c["vals"]
+
+
+def fetch_trackers(now: datetime, path: str | None = None) -> list[dict]:
     """[{sym, value, prev}] for VIX, NDX (Robinhood index values) and IEF (stock quote). Never raises;
     refreshed at most every TRACK_EVERY_S."""
+    path = path or TRACK_FILE
     if _track_cache["data"] is not None and now.timestamp() - _track_cache["at"] < TRACK_EVERY_S:
         return _track_cache["data"]
     out = []
     try:
         vals = _index_values()
+        fred = _fred_prev_closes(now)
         for sym, iid in TRACK_INDEXES:
             v = vals.get(iid)
-            out.append({"sym": sym, "value": v, "prev": _index_prev(sym, v, now.date(), path) if v else None})
+            own = _index_prev(sym, v, now.date(), path) if v else None
+            out.append({"sym": sym, "value": v, "prev": fred.get(sym) or own})
     except Exception:
         out = [{"sym": sym, "value": None, "prev": None} for sym, _ in TRACK_INDEXES]
     try:
@@ -416,13 +450,33 @@ def fetch_trackers(now: datetime, path: str = TRACK_FILE) -> list[dict]:
             out.append({"sym": sym, "value": v, "prev": ex._price(r.get("adjusted_previous_close") or r.get("previous_close"))})
     except Exception:
         out += [{"sym": sym, "value": None, "prev": None} for sym in TRACK_STOCKS]
-    # keep each tracker's last good value so a failed read never blanks the dot (user: "should be permanent")
+    # keep each tracker's last good value so a failed read never blanks the dot (user: "should be permanent"),
+    # also across restarts (saved next to the index closes)
     last = _track_cache.setdefault("last", {})
+    if not last:
+        try:
+            with open(path, encoding="utf-8") as f:
+                last.update((json.load(f).get("_last") or {}))
+        except Exception:
+            pass
     for t in out:
         if t.get("value") is not None:
             last[t["sym"]] = dict(t)
         elif t["sym"] in last:
             t.update(value=last[t["sym"]]["value"], prev=t.get("prev") or last[t["sym"]].get("prev"))
+    try:
+        with open(path, encoding="utf-8") as f:
+            book = json.load(f)
+    except Exception:
+        book = {}
+    try:
+        book["_last"] = last
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(book, f)
+        os.replace(path + ".tmp", path)
+    except Exception:
+        pass
     _track_cache.update(at=now.timestamp(), data=out)
     return out
 

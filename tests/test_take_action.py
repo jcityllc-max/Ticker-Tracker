@@ -16,6 +16,7 @@ import ta_signals as ta
 import take_action_engine as eng
 import take_action_session as tas
 tas.RANGE_LOG_DIR = tempfile.mkdtemp()   # remaining-day range log goes to a temp dir in tests
+tas.TRACK_FILE = os.path.join(tempfile.mkdtemp(), "index_close.json")
 import take_action_report as tar_
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from take_action_fakes import Market, Clock, fake_rh, run_session
@@ -195,13 +196,13 @@ ok("pcr: user's format puts/calls = ratio · last check · from open (opening va
    stp["pcr"]["open"]["t"] == at(9, 36) and "900/1.5K = <b>0.60</b> · last check 1.20 · from open -0.60" in ph
    and "class='pcr'" in ph and "late start" not in ph and "steady" not in ph and "last 15 min" not in ph, ph)
 ok("pcr: vol/OI dot green when calls trade 1.2x their open interest vs puts (bullish)",
-   "class='dot green'" in ph and "Vol/OI calls 1.50 · puts 1.00" in ph, ph)
+   "class='vdot green'" in ph and "Vol/OI calls 1.50 · puts 1.00" in ph, ph)
 stl = tas.new_state()
 tas.update_pcr(stl, cr(500.0, 1000.0), at(13, 0)); tas.update_pcr(stl, cr(900.0, 1000.0), at(13, 5))
 pl = tar_.pcr_html(stl)
 ok("pcr: a late start uses its first reading as the opening value (no late-start text)",
    "900/1.0K = <b>0.90</b> · last check 0.50 · from open +0.40" in pl and "late" not in pl
-   and "class='dot gray'" in pl, pl)
+   and "class='vdot gray'" in pl, pl)
 ok("pcr: one reading only -> no last check yet; before 9:35 -> opening value pending",
    "last check - · from open set at 9:35" in tar_.pcr_html(
        (lambda x: (tas.update_pcr(x, cr(300.0, 200.0), at(9, 31)), x)[1])(tas.new_state())))
@@ -885,7 +886,7 @@ ok("trackers keep their last good value when a read fails (never blank once seen
    _t1[0]["value"] == 17.5 and _t2[0]["value"] == 17.5 and _t2[1]["value"] is None, (_t1, _t2))
 _html = tar_.render_html([], {}, at(10, 0), trackers=_t2)
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21b" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21c" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -893,6 +894,18 @@ ok("market trackers: index prior close kept from the previous day; VIX up red, N
    _p1 is None and _p2 is None and _p3 == 17.5 and [r["instrument_id"] for r in _rows] == ["a", "b"]
    and "<b>VIX</b>18.00<br><span class='red'>+2.86%" in _th2 and "<b>NDX</b>27,783<br><span class='green'>+1.03%" in _th2
    and "yield ↑" in _th2 and "n/a" in _th2 and tar_.trackers_html(None) == "", _th2)
+# ticker dots carry the dollar change; VIX / NDX prior close from FRED (VIXCLS / NASDAQ100)
+_sd = {"row": {"live_spot": 403.63, "prior_close": 400.0, "signal_code": "WAIT"}}
+_dd = tar_.dots_html(["TSLA", "NVDA"], {"TSLA": _sd}, None, {"NVDA": {"spot": 180.0, "prior_close": 181.5}})
+os.environ["FRED_API_KEY"] = "test-key"
+tas._track_cache["fred"] = {"day": None, "at": 0.0, "vals": {}}
+_obs = {"VIXCLS": [{"date": "2026-12-09", "value": "18.0"}, {"date": "2026-12-08", "value": "17.25"}],
+        "NASDAQ100": [{"date": "2026-12-08", "value": "."}, {"date": "2026-12-07", "value": "27500.5"}]}
+_fp = tas._fred_prev_closes(at(10, 0), get=lambda url, params: {"observations": _obs[params["series_id"]]})
+del os.environ["FRED_API_KEY"]; tas._track_cache["fred"] = {"day": None, "at": 0.0, "vals": {}}
+ok("ticker dots show the dollar change; FRED gives VIX / NDX the previous close (today and '.' skipped)",
+   "TSLA<span class='dchg'>+$3.63</span>" in _dd and "NVDA<span class='dchg'>−$1.50</span>" in _dd
+   and _fp == {"VIX": 17.25, "NDX": 27500.5}, (_dd, _fp))
 # dealer pin (from 15:30) and max pain (only within 2% of spot) under the session high / low (user's request)
 def _pr(t, k, oi, g):
     return {"type": t, "strike": k, "vol": 10.0, "oi": oi, "mark": 1.0, "delta": 0.5, "iv": 0.4, "gamma": g}
@@ -1050,7 +1063,7 @@ ok("report: walls and Directional Skew share one column (skew under the walls); 
    "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)" in nw
    and "class='gmap'" in nw
    and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
-   and nw.split("<h2>2.")[0].count("<th>") == 12 and "Management Action (what to do now" in nw and "class='mgmt'" in nw and "class='dot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
+   and nw.split("<h2>2.")[0].count("<th>") == 12 and "Management Action (what to do now" in nw and "class='mgmt'" in nw and "class='vdot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
@@ -1059,6 +1072,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 159
+TOTAL = 160
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

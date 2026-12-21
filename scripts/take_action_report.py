@@ -230,13 +230,21 @@ def ticker_cell(sym: str, st: dict) -> str:
     return f"<td id='tk-{_e(sym)}' class='tk{' tk-' + k if k else ''}'><b>{_e(sym)}</b></td>"
 
 
-def dots_html(tickers, states, trackers: list[dict] | None = None) -> str:
-    """Header strip (user's request): every ticker as a round dot coloured by its Management Action; click = its row."""
+def dots_html(tickers, states, trackers: list[dict] | None = None, pre: dict | None = None) -> str:
+    """Header strip (user's request): every ticker as a round dot coloured by its Management Action, with its dollar
+    change vs the prior close; click = its row."""
     out = []
     for sym in tickers:
         st = states.get(sym) or {}
-        k = mgmt_kind(st, st.get("row"))
-        out.append(f"<a class='dot m-{k}' href='#tk-{_e(sym)}' title='{_e(sym)}: {MGMT_LABEL[k]}'>{_e(sym)}</a>")
+        row = st.get("row")
+        k = mgmt_kind(st, row)
+        p = (pre or {}).get(sym) or {}
+        spot, pc = (row.get("live_spot"), row.get("prior_close")) if row else (p.get("spot"), p.get("prior_close"))
+        chg = ""
+        if spot is not None and pc:
+            d = spot - pc
+            chg = f"<span class='dchg'>{'+' if d >= 0 else '−'}${abs(d):,.2f}</span>"
+        out.append(f"<a class='dot m-{k}' href='#tk-{_e(sym)}' title='{_e(sym)}: {MGMT_LABEL[k]}'>{_e(sym)}{chg}</a>")
     legend = " ".join(f"<span class='lg'><i class='m-{k}'></i>{v}</span>" for k, v in MGMT_LABEL.items())
     return (f"<div class='dots'>{''.join(out)}{trackers_html(trackers)}</div><div class='legend'>{legend}"
             "<span class='lg trk-note'>right: market trackers, not traded</span></div>")
@@ -410,8 +418,8 @@ def pcr_html(st: dict) -> str:
     v = oflow.voi_reading(n)
     if v:
         tip = {"green": "bullish", "red": "bearish", "gray": "no clear lean"}[v["dot"]]
-        out.append(f"<small><span class='dot {v['dot']}' title='{tip}'>●</span> Vol/OI calls {v['call']:.2f} · "
-                   f"puts {v['put']:.2f} ({tip})</small>")
+        out.append(f"<small>Vol/OI calls {v['call']:.2f} · puts {v['put']:.2f} ({tip}) "
+                   f"<span class='vdot {v['dot']}' title='{tip}'>●</span></small>")
     return "<div class='pcr'>" + "<br>".join(out) + "</div>"
 
 
@@ -879,11 +887,12 @@ CSS = """
 /* header dots (Management Action), ticker cell (setup / lock), flash alerts - user's requests */
 .hdr{position:fixed;top:0;left:0;right:0;z-index:50;background:#f6f7f9;padding:4px 16px 2px;border-bottom:1px solid #c5cbd6;box-shadow:0 2px 6px rgba(0,0,0,.08)}
 .dots{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 2px}
-.dot{width:50px;height:50px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;
+.dot{width:58px;height:58px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:11px;line-height:1.2;
   font-weight:700;color:#fff;text-decoration:none;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .m-buy_call{background:#138a36}.m-buy_put{background:#c62828}.m-ready_call{background:#7cc98f;color:#0d3d1b}
 .m-ready_put{background:#ef9a9a;color:#5c1010}.m-watch{background:#f2c200;color:#3d3000}.m-tp{background:#7b3fb5}
 .m-wait{background:#9aa3b2}
+.dchg{font-size:10px;font-weight:700}
 .trks{margin-left:auto;display:flex;gap:8px}
 .dot.trk{width:66px;height:66px;background:#24324d;flex-direction:column;line-height:1.15;font-size:10.5px;text-align:center}
 .trk .green{color:#7ee2a0}.trk .red{color:#ff9a9a}.trk .gray{color:#c9d0dc}.trk small{color:#c9d0dc;font-size:9px}
@@ -931,7 +940,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .mgmt{min-width:150px}
 .mpos{margin-top:3pt;padding:2pt 4pt;background:#fff7e0;border-left:3px solid #e0a800;font-size:8.5pt}
 .gmap{margin-top:2pt;padding-top:2pt;border-top:1px dotted #c5cbd6;font-size:8.5pt}
-.dot{font-size:13pt;line-height:1}.dot.green,.skew.green{color:#138a36}.dot.red,.skew.red{color:#c62828}.dot.gray,.skew.gray{color:#7d8590}
+.vdot{font-size:12pt;line-height:1}.vdot.green,.skew.green{color:#138a36}.vdot.red,.skew.red{color:#c62828}.vdot.gray,.skew.gray{color:#7d8590}
 .pcr{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 """
 
@@ -955,9 +964,9 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-<div class="hdr" id="hdr">{dots_html(tickers, states, trackers)}</div>
+<div class="hdr" id="hdr">{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-21c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

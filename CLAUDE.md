@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `159/159 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `160/160 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -280,8 +280,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   never raises): dark dots on the far right of the header: VIX and NDX (Robinhood index values,
   `_index_values` tries the `INDEX_URLS` addresses in order and keeps the first that answers with values -
   undocumented, showed n/a on Dec 21 2026 with the first guess; `--check-trackers` prints what each returns - Robinhood has no Nasdaq Composite) and 10Y = IEF (stock quote; Robinhood has no
-  Treasury yield; IEF up = yield down). Index quotes have no previous close: `_index_prev` keeps each day's last value
-  in `logs/index_close.json`, so % vs prior close shows from the second day the report runs. VIX up = red. A failed read keeps
+  Treasury yield; IEF up = yield down). Index quotes have no previous close: FRED daily closes (`_fred_prev_closes`, VIXCLS / NASDAQ100,
+  user's FRED_API_KEY, once a day) give it; fallback `_index_prev` keeps each day's last value in `logs/index_close.json`.
+  Last good tracker values are also saved there (`_last`) so restarts never blank a dot. Ticker dots show the dollar
+  change vs the prior close (`.dchg`). The vol/OI marker in the DMX column is `.vdot` (small, after the lean text). VIX up = red. A failed read keeps
   the last good value (`_track_cache["last"]`). The dots + legend are a FIXED header bar (`.hdr` position:fixed, body padded by JS; sticky did not hold on the
   user's PC; table headers sit under it
   via `--hdr`), and the page keeps its scroll position through the auto refresh (sessionStorage `ta_scroll`). Tracking
