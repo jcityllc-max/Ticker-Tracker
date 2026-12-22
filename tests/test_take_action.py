@@ -930,11 +930,20 @@ ok("final dealer pin / max pain (saved from 15:30) shown before the next open un
    and _lp2 == "" and _lp3 == "" and "Dealer pin <b>$45.00</b>" in _pg and "last_pin" not in _ls["AMD"]
    and "Dealer pin <b>$45.00</b>" in tar_.pin_html(_ls["SOXL"], 44.0, at(16, 30)) and tar_.pin_html(_ls["SOXL"], 44.0, at(15, 0)) == "",
    (_lp1, _lp2))
+# volume right after the open (user: it came too late): forming candle counted; pre-market page reloads at 9:30:20
+import volume_pace as _vp
+_fm = {"t": at(9, 30), "volume": 250000.0}
+_v0 = _vp.pace([], [], at(9, 31).date(), _fm, at(9, 31))
+_v1 = _vp.pace([], [], at(9, 31).date())
+ok("volume since open shows from the first minute (forming candle), the page reloads 20 s after the open",
+   _v0 and _v0["vol"] == 250000.0 and _v0["at"] == at(9, 31) and _v1 is None
+   and tar_._refresh_in(at(9, 28), 300) == 140 and tar_._refresh_in(at(9, 0), 300) == 300
+   and tar_._refresh_in(at(10, 0), 30) == 30, (_v0, tar_._refresh_in(at(9, 28), 300)))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-21h" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-22a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1177,6 +1186,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 168
+TOTAL = 169
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

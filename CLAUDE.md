@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `168/168 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `169/169 passed` and
 `34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -219,7 +219,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   bordered box 15% wider than the SMA box (user's request; `.spotbox` inline-block + `.volx` `width:0;min-width:115%`;
   `volume_html`, `scripts/volume_pace.py`), three lines: "Volume since open 2.25M" / "HIGH 1.80x usual by
   10:45" (today's completed 5-min candles vs the average volume from 9:30 to the same time over the last 20 sessions of
-  hourly candles, the current hour pro rata; >= 1.2x HIGH, <= 0.8x LOW, else FLAT) and "DMX +45 Bullish". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
+  hourly candles, the current hour pro rata; >= 1.2x HIGH, <= 0.8x LOW, else FLAT) - since Dec 22 2026 the candle still forming counts too (`st['forming']`, usual taken up to now), so it shows from ~9:30:30, and a page written before 9:30 tells the browser to reload 20 s after the open (`_refresh_in`) instead of up to 5 min later (user: volume came too late) and "DMX +45 Bullish". Information only. `--report` (`run_report`) is report-only (`ReportBroker`
   blocks every entry; places NO orders), rewrites the page (and its meta refresh) every
   `REPORT_ACTIVE_S` = 30 s during market hours (`--report-active`, min 15; polls every 15 s) and
   every 5 min before/after (user's request), runs 8:30-17:00 ET on weekdays (`REPORT_START`, user's request), every day until Ctrl+C:

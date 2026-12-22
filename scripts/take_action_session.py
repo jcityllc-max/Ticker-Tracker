@@ -1470,6 +1470,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     st["row"] = row
     log_range(sym, st, now, spot, today[-1], item, row, anchor)
     st["bars"] = bars          # completed 5-min candles, for the supply / demand zone column
+    st["forming"] = forming    # the 5-min candle still forming: volume since open counts it (user: volume came late)
     update_locks(st, now, spot, today[-1], vwap, row["dmx"], row, say, sym)
     track_locks(st, now, spot, row["signal_code"], say, sym)
     if getattr(broker, "momentum", False) if momentum is None else momentum:

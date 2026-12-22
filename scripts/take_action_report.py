@@ -122,7 +122,7 @@ def volume_html(st: dict, row: dict | None, now: datetime) -> str:
     LOW / FLAT against the usual volume by this time of day (last 20 sessions), and the DMX value."""
     if not row:
         return ""
-    p = vp.pace(st.get("hist_h"), st.get("bars"), now.date())
+    p = vp.pace(st.get("hist_h"), st.get("bars"), now.date(), st.get("forming"), now)
     d = row.get("dmx") or {}
     dmx = f"DMX {d['dmx_score']:+d} {_e(d.get('dmx_tier', ''))}" if d.get("dmx_score") is not None else ""
     if not p:
@@ -1022,6 +1022,16 @@ THEME_SWITCH = ("<div class='thm'>screen: <button data-t='light'>Light</button><
                 ".forEach(function(x){x.className=x===b?'on':''})}})})()</script>")
 
 
+def _refresh_in(now: datetime, refresh_s) -> int:
+    """Browser reload delay. Before the open a 5-min page would keep the browser on the pre-market page for up to
+    5 min after 9:30 (user, Dec 22 2026: volume came late): reload 20 s after 9:30 instead."""
+    s = int(refresh_s)
+    if now.weekday() < 5 and now.time() < dtime(9, 30):
+        to_open = (datetime.combine(now.date(), dtime(9, 30, 20), tzinfo=now.tzinfo) - now).total_seconds()
+        s = max(15, min(s, int(to_open)))
+    return s
+
+
 def _every(sec) -> str:
     sec = int(sec)
     return f"{sec // 60} min" if sec >= 60 and sec % 60 == 0 else f"{sec} s"
@@ -1036,15 +1046,15 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
     hold_text = hold_text or "options: by entry time 15 min (before 12:00) / 5 min / 2 min (after 15:30)"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<meta http-equiv="refresh" content="{int(refresh_s)}">
+<meta http-equiv="refresh" content="{_refresh_in(now, refresh_s)}">
 <title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style>
 <script>try{{document.documentElement.className='t-'+(localStorage.getItem('ta_theme')||'light')}}catch(e){{}}</script></head><body>
 <script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
-<div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(refresh_s)} ·
-data: Robinhood live feed · page v12-21h · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+<div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
+data: Robinhood live feed · page v12-22a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

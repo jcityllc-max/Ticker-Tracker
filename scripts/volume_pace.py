@@ -34,13 +34,18 @@ def usual_by(hist_h: list[dict], t: time, days: int = LOOKBACK_DAYS) -> float | 
     return sum(vals) / len(vals) if vals else None
 
 
-def pace(hist_h: list[dict], bars: list[dict], today) -> dict | None:
-    """{vol, usual, ratio, label, at} for today's completed 5-min candles, or None before the first one."""
+def pace(hist_h: list[dict], bars: list[dict], today, forming: dict | None = None, now: datetime | None = None) -> dict | None:
+    """{vol, usual, ratio, label, at} for today's completed 5-min candles, plus the candle still forming when given
+    (user, Dec 22 2026: volume took too long after the open; the usual is then taken up to `now`), or None before any."""
     tb = [b for b in bars or [] if b["t"].date() == today]
-    if not tb:
+    live = forming if forming and forming.get("t") and forming["t"].date() == today and forming.get("volume") else None
+    if not tb and not live:
         return None
-    at = tb[-1]["t"] + timedelta(minutes=5)
+    at = tb[-1]["t"] + timedelta(minutes=5) if tb else live["t"]
     vol = sum(b["volume"] for b in tb)
+    if live and now is not None and now > live["t"]:
+        vol += live["volume"]
+        at = max(at, min(now, live["t"] + timedelta(minutes=5)))
     usual = usual_by(hist_h, at.time())
     ratio = vol / usual if usual else None
     label = None if ratio is None else "HIGH" if ratio >= HIGH else "LOW" if ratio <= LOW else "FLAT"
