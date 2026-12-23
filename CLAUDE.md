@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `172/172 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `173/173 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -223,7 +223,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   `.smat` 9.5pt so the column doesn't widen); the spot cell holds the GAMMA LEVELS table instead (`gamma_html`, `.gamt`,
   `options_flow.gamma_levels` on `st['chain']` = the chain the engine last used): Short γ (most negative net GEX strike),
   Long γ (most positive), Zero γ (engine), then "Gravitating to": above zero γ -> long-γ strike (dealers dampen, pull),
-  below -> short-γ strike (dealers amplify, slide), within `CHOP_PCT` 0.90% -> flip zone. Information only, not backtested. Under the SMAs, bold, 8pt down, in its own
+  below -> short-γ strike (dealers amplify, slide), within `CHOP_PCT` 0.90% -> flip zone. Information only, not backtested. GAMMA STATUS right under the VWAP line (user's request, Dec 23 2026; `gamma_status_html`, `.gst`): the engine's Long Gamma / Short Gamma / Gamma Flip Zone + zero γ and spot above / below; hidden until the option chain is in (without one the engine falls back to a flip zone at spot). Under the SMAs, bold, 8pt down, in its own
   bordered box 15% wider than the SMA box (user's request; `.spotbox` inline-block + `.volx` `width:0;min-width:115%`;
   `volume_html`, `scripts/volume_pace.py`), three lines: "Volume since open 2.25M" / "HIGH 1.80x usual by
   10:45" (today's completed 5-min candles vs the average volume from 9:30 to the same time over the last 20 sessions of
@@ -304,7 +304,7 @@ days and take several minutes; run them in the background. Add a test to the fak
   = strike with the most gamma x OI, calls + puts; `options_flow.max_pain` = strike where open contracts pay holders
   least, fetched strikes only (+/- CHAIN_STRIKE_PCT); nearest expiry): dealer pin shown from `PIN_FROM` 15:30; max pain
   in the first hour 9:30-10:30 and from 15:30 (`MAX_PAIN_WINDOWS`), only while spot is within `MAX_PAIN_PCT` 2% of it;
-  from `PIN_ALWAYS_FROM` 15:56 both are shown whatever the distance (also after the close). Information only, never a signal; not backtested. FINAL PIN OVERNIGHT (user's request, Dec 21 2026): from 15:30 every page write saves each ticker's latest dealer pin / max pain to `logs/pins_last.json` (`save_pins`; the last one written is the final pin); sessions load it (`load_pins` -> `st['last_pin']`) and before 9:30 of a later day the pre-market row shows it (`last_pin_html`, "final pin Mon Dec 21, until 9:29"); tests point `PINS_FILE` at a temp file. The Session High–Low cell is about half its old width (user's request, Dec 21 2026; `td.shl`: high over low, pin lines wrap).
+  from `PIN_ALWAYS_FROM` 15:45 (user, Dec 23 2026; was 15:56) both are shown steadily whatever the distance (also after the close; `st['pin_seen']` keeps the last reading so a missed chain fetch never blanks them). Information only, never a signal; not backtested. FINAL PIN OVERNIGHT (user's request, Dec 21 2026): from 15:30 every page write saves each ticker's latest dealer pin / max pain to `logs/pins_last.json` (`save_pins`; the last one written is the final pin); sessions load it (`load_pins` -> `st['last_pin']`) and before 9:30 of a later day the pre-market row shows it (`last_pin_html`, "final pin Mon Dec 21, until 9:29"); tests point `PINS_FILE` at a temp file. The Session High–Low cell is about half its old width (user's request, Dec 21 2026; `td.shl`: high over low, pin lines wrap).
   Macro / Corporate Driver column (user's request): Robinhood earnings date (`get_earnings`, once
   a day) and the `NEWS_ITEMS` newest headlines (`get_news`, every `NEWS_REFRESH_S` = 15 min) via
   `refresh_info` into `st["info"]`; information only, never used for signals; failures show

@@ -95,7 +95,20 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
     if row and row.get("vwap") is not None:
         v = row["vwap"]
         out = f"<div class='sx'>VWAP (session, live) <b>{_money(v)}</b> · spot {_pct(spot, v)}</div>"
+    out += gamma_status_html(row, spot) if st.get("chain") else ""
     return out + f"<div class='spotbox'>{gamma_html(st, row, spot)}{volume_html(st, row, now)}</div>"
+
+
+def gamma_status_html(row: dict | None, spot: float | None) -> str:
+    """Right under the VWAP (user's request, Dec 23 2026): the current gamma status from the engine (Long Gamma /
+    Short Gamma / Gamma Flip Zone) and spot's distance from zero gamma. Information only."""
+    g = (row or {}).get("gamma") or {}
+    state, zg = g.get("gamma_state"), g.get("zero_gamma_level")
+    if not state or not zg or not spot:
+        return ""
+    cls = {"Long Gamma": "callt", "Short Gamma": "putt"}.get(state, "flipt")
+    return (f"<div class='sx gst'>Gamma: <b class='{cls}'>{_e(state)}</b> · zero γ {_money(zg)} "
+            f"({'spot ' + ('above' if spot > zg else 'below') if abs(spot / zg - 1) * 100 > 0.005 else 'at it'})</div>")
 
 
 def gamma_html(st: dict, row: dict | None, spot: float | None) -> str:
@@ -457,17 +470,25 @@ CHOP_PCT = 0.90   # the engine's own "Gamma Flip Zone": spot within 0.90% of the
 PIN_FROM = dtime(15, 30)    # dealer pin shown from 3:30 PM (user's request)
 MAX_PAIN_PCT = 2.0          # max pain shown only while spot is within 2% of it (user's request)
 MAX_PAIN_WINDOWS = ((dtime(9, 30), dtime(10, 30)), (dtime(15, 30), dtime(23, 59)))   # first hour + from 3:30 PM
-PIN_ALWAYS_FROM = dtime(15, 56)   # from 3:56 PM both stay shown, max pain whatever the distance (user's request)
+PIN_ALWAYS_FROM = dtime(15, 45)   # from 3:45 PM both stay shown, steady, whatever the distance (user, Dec 23 2026; was 3:56)
 
 
 def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     """Under the session high / low (user's request): the dealer pin from 15:30; max pain in the first hour
-    (9:30-10:30) and from 15:30, only while spot is within MAX_PAIN_PCT of it; from 15:56 both are shown
-    whatever the distance. Nearest expiry's chain; information only, never a signal."""
+    (9:30-10:30) and from 15:30, only while spot is within MAX_PAIN_PCT of it; from 15:45 both are shown
+    steadily whatever the distance (the last reading is kept if a chain fetch misses). Nearest expiry's chain; information only, never a signal."""
     fs = oflow.summary(st, now) or {}
     lp = st.get("last_pin") or {}
     if lp.get("date") == now.date().isoformat() and now.time() >= PIN_FROM:   # restarted after 15:30: saved pin
         fs = {"pin": fs.get("pin") or lp.get("pin"), "max_pain": fs.get("max_pain") or lp.get("max_pain")}
+    if now.time() >= PIN_ALWAYS_FROM:   # steady from 3:45 PM: a missing reading never blanks a level already shown
+        seen = st.setdefault("pin_seen", {})
+        if seen.get("date") != now.date().isoformat():
+            seen.clear(); seen["date"] = now.date().isoformat()
+        for k in ("pin", "max_pain"):
+            if fs.get(k):
+                seen[k] = fs[k]
+        fs = {"pin": seen.get("pin"), "max_pain": seen.get("max_pain")}
     if not fs or spot is None:
         return ""
     out = []
@@ -1015,6 +1036,7 @@ td.shl{width:1%;min-width:96px}.shl .nw{white-space:nowrap}.shl .pin{white-space
 .gamt{border-collapse:collapse;margin-top:4pt;width:100%}
 .gamt td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
 .gamt td.gto div{white-space:normal;font-size:8.5pt;width:0;min-width:100%}
+.gst .callt{color:#138a36}.gst .putt{color:#c62828}.gst .flipt{color:#b26a00}
 .gamt .callt{color:#138a36;font-weight:700}.gamt .putt{color:#c62828;font-weight:700}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
@@ -1093,7 +1115,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-23b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-23c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

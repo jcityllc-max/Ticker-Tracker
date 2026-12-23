@@ -972,11 +972,21 @@ _snw = tar_.sma_html({"hist_d": None}, 100.0, at(10, 0))
 ok("SMA table moved under the prior close (own function), the spot cell holds the gamma table",
    "SMAs: loading" in _snw and "smat" not in tar_.spot_extras({"hist_d": None}, None, 100.0, at(10, 0))
    and "gamt" in tar_.spot_extras({}, None, 100.0, at(10, 0)), _snw)
+_gs1 = tar_.spot_extras({"chain": _gch}, {"vwap": 100.0, "gamma": {"gamma_state": "Long Gamma", "zero_gamma_level": 98.0}}, 101.0, at(10, 0))
+_gs2 = tar_.gamma_status_html({"gamma": {"gamma_state": "Short Gamma", "zero_gamma_level": 105.0}}, 101.0)
+_pss = {"flow": None, "last_pin": {}}
+_pss["pin_seen"] = {"date": at(15, 50).date().isoformat(), "pin": 101.0, "max_pain": 99.0}
+ok("gamma status right under the VWAP line; dealer pin / max pain kept steady from 15:45 when a reading misses",
+   _gs1.index("VWAP (session") < _gs1.index("Gamma: <b class='callt'>Long Gamma</b>") < _gs1.index("gamt")
+   and "Short Gamma" in _gs2 and "spot below" in _gs2
+   and "Gamma:" not in tar_.spot_extras({}, {"vwap": 100.0, "gamma": {"gamma_state": "Gamma Flip Zone", "zero_gamma_level": 101.0}}, 101.0, at(10, 0))
+   and "Dealer pin <b>$101.00" in tar_.pin_html(_pss, 100.0, at(15, 50)) and "Max pain <b>$99.00" in tar_.pin_html(_pss, 100.0, at(15, 50)),
+   (_gs1, tar_.pin_html(_pss, 100.0, at(15, 50))))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23b" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23c" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1025,7 +1035,8 @@ _p3 = tar_.pin_html(_pst, 80.0, at(15, 31))
 ok("dealer pin = most gamma x OI strike, shown from 15:30; max pain only within 2% of spot",
    of_.dealer_pin(_psnap) == 105.0 and _mp == _brute == 100.0 and "Dealer pin" not in _p1 and "Max pain <b>$100.00" in _p1
    and "Dealer pin <b>$105.00" in _p2 and "Max pain" not in _p3 and "Dealer pin" in _p3, (_mp, _p1, _p2, _p3))
-ok("max pain only 9:30-10:30 and from 15:30 (within 2%); from 15:56 both shown whatever the distance",
+ok("max pain only 9:30-10:30 and from 15:30 (within 2%); from 15:45 both shown steadily whatever the distance",
+   "Max pain" not in tar_.pin_html(_pst, 80.0, at(15, 44)) and "Max pain" in tar_.pin_html(_pst, 80.0, at(15, 45)) and
    "Max pain" in tar_.pin_html(_pst, 102.0, at(10, 15)) and "Max pain" not in tar_.pin_html(_pst, 102.0, at(10, 45))
    and "Max pain" not in tar_.pin_html(_pst, 102.0, at(15, 29)) and "Max pain" in tar_.pin_html(_pst, 102.0, at(15, 31))
    and "Max pain" in tar_.pin_html(_pst, 80.0, at(15, 56)) and "Dealer pin" in tar_.pin_html(_pst, 80.0, at(16, 30))
@@ -1219,6 +1230,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 172
+TOTAL = 173
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
