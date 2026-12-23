@@ -95,8 +95,29 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
     if row and row.get("vwap") is not None:
         v = row["vwap"]
         out = f"<div class='sx'>VWAP (session, live) <b>{_money(v)}</b> · spot {_pct(spot, v)}</div>"
-    out += gamma_status_html(row, spot) if st.get("chain") else ""
+    src = gamma_source(st, row, spot)
+    out += gamma_status_html({"gamma": src[1]}, spot) if src else ""
     return out + f"<div class='spotbox'>{gamma_html(st, row, spot)}{volume_html(st, row, now)}</div>"
+
+
+def gamma_source(st: dict, row: dict | None, spot: float | None):
+    """(chain rows, engine gamma dict) for the gamma status / levels: the chain the engine used this session; when
+    there is none (user, Dec 23 2026: a report restarted after the close showed "waiting for the option chain"), the
+    latest saved option-chain snapshot of today (options flow, restored on restart), with zero gamma worked out from
+    it by the engine's own formula. Contracts whose gamma Robinhood blanked after hours count 0. None if neither."""
+    if not row or not spot:
+        return None
+    if st.get("chain"):
+        return st["chain"], row.get("gamma") or {}
+    f = st.get("flow") or {}
+    snaps = f.get("snaps") or []
+    if not snaps:   # load_flow restores today's snapshots only
+        return None
+    rows = [{"strike": k[1], "type": k[0], "gamma": v.get("gamma") or 0.0, "oi": v.get("oi") or 0.0}
+            for k, v in snaps[-1]["c"].items()]
+    if not any(r["gamma"] > 0 and r["oi"] > 0 for r in rows):
+        return None
+    return rows, eng.compute_gamma_from_chain(spot, rows)
 
 
 def gamma_status_html(row: dict | None, spot: float | None) -> str:
@@ -116,8 +137,9 @@ def gamma_html(st: dict, row: dict | None, spot: float | None) -> str:
     level), then where spot is gravitating to: above zero gamma dealers are long gamma and dampen moves, so price
     tends to pull toward the long-gamma strike; below it they are short gamma and amplify moves, so price can slide
     toward the short-gamma strike; within CHOP_PCT of zero gamma it is the flip zone. Information only; not backtested."""
-    lv = oflow.gamma_levels(st.get("chain"), spot) if row else None
-    zg = (row.get("gamma") or {}).get("zero_gamma_level") if row and st.get("chain") else None
+    src = gamma_source(st, row, spot)
+    lv = oflow.gamma_levels(src[0], spot) if src else None
+    zg = (src[1] or {}).get("zero_gamma_level") if src else None
     if not lv or not zg or not spot:
         return "<table class='gamt'><tr><td class='muted'>Gamma levels: waiting for the option chain</td></tr></table>"
     def line(name, cls, k):
@@ -494,12 +516,12 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     out = []
     pin = fs.get("pin")
     if pin and now.time() >= PIN_FROM:
-        out.append(f"📌 Dealer pin <b>{_money(pin)}</b> {_pct(pin, spot)}")
+        out.append(f"📌 Dealer pin <b>{_money(pin)}</b>")   # no % next to it (user's request, Dec 23 2026)
     mp = fs.get("max_pain")
     t = now.time()
     in_window = any(a <= t <= b for a, b in MAX_PAIN_WINDOWS)
     if mp and (t >= PIN_ALWAYS_FROM or (in_window and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT)):
-        out.append(f"Max pain <b>{_money(mp)}</b> {_pct(mp, spot)}")
+        out.append(f"Max pain <b>{_money(mp)}</b>")
     return "".join(f"<div class='pin'>{l}</div>" for l in out)
 
 
@@ -512,9 +534,9 @@ def last_pin_html(st: dict, spot: float | None, now: datetime) -> str:
     d = datetime.strptime(str(lp["date"]), "%Y-%m-%d")
     out = []
     if lp.get("pin"):
-        out.append(f"📌 Dealer pin <b>{_money(lp['pin'])}</b>" + (f" {_pct(lp['pin'], spot)}" if spot else ""))
+        out.append(f"📌 Dealer pin <b>{_money(lp['pin'])}</b>")
     if lp.get("max_pain"):
-        out.append(f"Max pain <b>{_money(lp['max_pain'])}</b>" + (f" {_pct(lp['max_pain'], spot)}" if spot else ""))
+        out.append(f"Max pain <b>{_money(lp['max_pain'])}</b>")
     if not out:
         return ""
     return "".join(f"<div class='pin'>{l}</div>" for l in out) + f"<small>final pin {d:%a %b %d}, until 9:29</small>"
@@ -1021,7 +1043,7 @@ li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
 .th{color:#1a5d2b}
 .sx{font-size:8pt;margin-top:2pt;white-space:nowrap}
 .spotbox{display:inline-block}
-.volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:115%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff}
+.volx{margin-top:8pt;font-weight:700;font-size:10.5pt;line-height:1.25;width:0;min-width:100%;box-sizing:border-box;border:1px solid #ccc;padding:1.5pt 4.5pt;background:#fff;white-space:normal;overflow-wrap:anywhere}
 .pin{margin-top:4pt;font-size:10pt;white-space:nowrap}
 .fspot{font-weight:bold;white-space:nowrap}
 /* Session High-Low column ~half as wide (user's request): shrink to its content, pin / max pain lines wrap */
@@ -1115,7 +1137,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-23c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-23d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

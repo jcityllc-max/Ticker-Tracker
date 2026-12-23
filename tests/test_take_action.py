@@ -982,11 +982,18 @@ ok("gamma status right under the VWAP line; dealer pin / max pain kept steady fr
    and "Gamma:" not in tar_.spot_extras({}, {"vwap": 100.0, "gamma": {"gamma_state": "Gamma Flip Zone", "zero_gamma_level": 101.0}}, 101.0, at(10, 0))
    and "Dealer pin <b>$101.00" in tar_.pin_html(_pss, 100.0, at(15, 50)) and "Max pain <b>$99.00" in tar_.pin_html(_pss, 100.0, at(15, 50)),
    (_gs1, tar_.pin_html(_pss, 100.0, at(15, 50))))
+# after a restart past the close the engine has no chain: gamma table / status use the saved flow snapshot
+_fsnap = of_.snapshot([dict(r, vol=10.0) for r in _gch], 103.0, at(16, 5))
+_fst = {"flow": {"day": at(16, 5).date(), "open": None, "snaps": [_fsnap]}}
+_fhtml = tar_.spot_extras(_fst, {"vwap": 102.0, "gamma": {"gamma_state": "Gamma Flip Zone", "zero_gamma_level": 103.0}}, 103.0, at(16, 30))
+ok("restart after the close: gamma status and levels come from the saved option-chain snapshot",
+   "Long γ</td><td><b>$105.00" in _fhtml and "Short γ</td><td><b>$95.00" in _fhtml and "Gamma: <b" in _fhtml
+   and "waiting for the option chain" not in _fhtml, _fhtml[:600])
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23c" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23d" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1230,6 +1237,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 173
+TOTAL = 174
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
