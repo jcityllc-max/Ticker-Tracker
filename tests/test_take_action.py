@@ -909,8 +909,9 @@ _none = tas.load_flow({"AAA": tas.new_state()}, at(15, 0), "session")
 ok("options flow: today's chain snapshots are saved and restored after a restart (yesterday's are not)",
    _new["AAA"]["flow"]["snaps"][0]["c"][("call", 5.0)]["vol"] == 1.0 and _new["AAA"]["pcr"]["day"] == at(10, 0).date()
    and not _new["BBB"].get("flow") and _none == 0, (_nr, _new["BBB"].get("flow")))
-ok("Session High-Low column about half as wide (user's request): high over low, shrinks to its content",
-   "td.shl{width:1%;min-width:96px}" in _html and ".shl .pin{white-space:normal}" in _html, "")
+ok("Session High-Low column narrow (user's requests): high over low, shrinks to its content; Live Spot shrinks to its first line",
+   "td.shl{width:1%;min-width:0;" in _html and ".shl .pin{white-space:normal" in _html
+   and "td.spotc{width:1%}" in _html, "")
 # final dealer pin stays up until 9:29 of the next session (user's request)
 _pf = os.path.join(tempfile.mkdtemp(), "pins.json")
 _osum = tas.flow.summary
@@ -993,7 +994,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23d" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23e" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
