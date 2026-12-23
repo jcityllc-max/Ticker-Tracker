@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `170/170 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `172/172 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -219,7 +219,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   day by `refresh_info` into `st["hist_d"]`) with above/below and the date last breached = last day whose
   high-low range spanned that day's SMA (user's choice: intraday touch-through; today counts via today's
   5-min candles + spot) and the SMA level then; each SMA in its own small cell, stacked top to bottom (`.smat`, 11.5pt - user asked 45% bigger; user's
-  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". Under the SMAs, bold, 8pt down, in its own
+  request): "SMA 10d $x ▲" with "breached Nov 25 @ $y" under it. Too little history -> "n/a". MOVED Dec 23 2026 (user's request): the SMA table now sits under the PRIOR CLOSE's 5-day table (`sma_html`,
+  `.smat` 9.5pt so the column doesn't widen); the spot cell holds the GAMMA LEVELS table instead (`gamma_html`, `.gamt`,
+  `options_flow.gamma_levels` on `st['chain']` = the chain the engine last used): Short γ (most negative net GEX strike),
+  Long γ (most positive), Zero γ (engine), then "Gravitating to": above zero γ -> long-γ strike (dealers dampen, pull),
+  below -> short-γ strike (dealers amplify, slide), within `CHOP_PCT` 0.90% -> flip zone. Information only, not backtested. Under the SMAs, bold, 8pt down, in its own
   bordered box 15% wider than the SMA box (user's request; `.spotbox` inline-block + `.volx` `width:0;min-width:115%`;
   `volume_html`, `scripts/volume_pace.py`), three lines: "Volume since open 2.25M" / "HIGH 1.80x usual by
   10:45" (today's completed 5-min candles vs the average volume from 9:30 to the same time over the last 20 sessions of

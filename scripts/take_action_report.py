@@ -89,18 +89,47 @@ def trailing_html(st: dict) -> str:
 
 
 def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -> str:
-    """Under the spot price, one line each (user's request): the session VWAP (accumulated from the
-    9:30 open, updated with every candle) and the 10 / 50 / 200-day SMAs with the date each was last
-    breached (intraday touch-through) and the SMA level that day."""
-    lines = []
+    """Under the spot price (user's requests): the session VWAP (accumulated from the 9:30 open, live), then the
+    GAMMA LEVELS table (Dec 23 2026; it replaced the SMA table, which moved under the prior close) and the volume box."""
+    out = ""
     if row and row.get("vwap") is not None:
         v = row["vwap"]
-        lines.append(f"VWAP (session, live) <b>{_money(v)}</b> · spot {_pct(spot, v)}")
+        out = f"<div class='sx'>VWAP (session, live) <b>{_money(v)}</b> · spot {_pct(spot, v)}</div>"
+    return out + f"<div class='spotbox'>{gamma_html(st, row, spot)}{volume_html(st, row, now)}</div>"
+
+
+def gamma_html(st: dict, row: dict | None, spot: float | None) -> str:
+    """GAMMA LEVELS (user's request, Dec 23 2026), as a table: Short gamma, Long gamma, Zero gamma (the engine's
+    level), then where spot is gravitating to: above zero gamma dealers are long gamma and dampen moves, so price
+    tends to pull toward the long-gamma strike; below it they are short gamma and amplify moves, so price can slide
+    toward the short-gamma strike; within CHOP_PCT of zero gamma it is the flip zone. Information only; not backtested."""
+    lv = oflow.gamma_levels(st.get("chain"), spot) if row else None
+    zg = (row.get("gamma") or {}).get("zero_gamma_level") if row and st.get("chain") else None
+    if not lv or not zg or not spot:
+        return "<table class='gamt'><tr><td class='muted'>Gamma levels: waiting for the option chain</td></tr></table>"
+    def line(name, cls, k):
+        return (f"<tr><td class='{cls}'>{name}</td><td><b>{_money(k)}</b></td><td>{_pct(k, spot)}</td></tr>" if k
+                else f"<tr><td class='{cls}'>{name}</td><td colspan='2' class='muted'>none</td></tr>")
+    if abs(spot / zg - 1) * 100 <= CHOP_PCT:
+        to = f"⇄ <b>Zero γ {_money(zg)}</b>: flip zone, pinned / choppy"
+    elif spot > zg:
+        k = lv["long"] or zg
+        to = (f"{'▲' if k > spot else '▼'} <b>Long γ {_money(k)}</b>: above zero γ, dealers dampen moves (pull)"
+              if lv["long"] else f"▼ <b>Zero γ {_money(zg)}</b>: above zero γ, no long-γ strike")
+    else:
+        k = lv["short"] or zg
+        to = (f"{'▲' if k > spot else '▼'} <b>Short γ {_money(k)}</b>: below zero γ, dealers amplify moves (slide)"
+              if lv["short"] else f"▲ <b>Zero γ {_money(zg)}</b>: below zero γ, no short-γ strike")
+    return (f"<table class='gamt'>{line('Short γ', 'putt', lv['short'])}{line('Long γ', 'callt', lv['long'])}"
+            f"{line('Zero γ', '', zg)}<tr><td colspan='3' class='gto'><div>Gravitating to {to}</div></td></tr></table>")
+
+
+def sma_html(st: dict, spot: float | None, now: datetime) -> str:
+    """Under the prior close and its 5-day table (user's request, Dec 23 2026; was under the spot): the 10 / 50 /
+    200-day SMAs as a table, each with the date last breached (intraday touch-through) and the SMA level that day."""
     days = st.get("hist_d")
-    out = "".join(f"<div class='sx'>{l}</div>" for l in lines)
     if days is None:
-        return out + "<div class='sx'>SMAs: loading daily history</div>"
-    # user's request: each SMA in its own small cell, stacked top to bottom, the breach text right under it
+        return "<table class='smat'><tr><td class='muted'>SMAs: loading</td></tr></table>"
     cells = []
     for x in smas.view(days, spot, now.date(), st.get("bars")):
         if "missing" in x:
@@ -113,8 +142,7 @@ def spot_extras(st: dict, row: dict | None, spot: float | None, now: datetime) -
         arrow = {"above": " ▲", "below": " ▼"}.get(x["side"], "")
         cells.append(f"<tr><td>SMA {x['n']}d <b>{_money(x['sma'])}</b>{arrow}"
                      f"<br><small>breached {when}{at_px}</small></td></tr>")
-    # the volume box sits under the SMAs, 15% wider than the SMA box (user's request)
-    return out + f"<div class='spotbox'><table class='smat'>{''.join(cells)}</table>{volume_html(st, row, now)}</div>"
+    return f"<table class='smat'>{''.join(cells)}</table>"
 
 
 def volume_html(st: dict, row: dict | None, now: datetime) -> str:
@@ -811,7 +839,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         if not row:
             p = pre.get(sym, {})
             spot, pc = p.get("spot"), p.get("prior_close")
-            out.append(f"<tr>{ticker_cell(sym, st)}<td>{_money(pc)}{trailing_html(st)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
+            out.append(f"<tr>{ticker_cell(sym, st)}<td>{_money(pc)}{trailing_html(st)}{sma_html(st, spot, now)}</td><td>{_money(spot)} ({_chg(spot, pc)})"
                        f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4'><span class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</span>"
                        f"{last_pin_html(st, spot, now)}</td>"
@@ -828,7 +856,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
             f"<tr class='{cls}'>{ticker_cell(sym, st)}"
-            f"<td>{_money(row['prior_close'])}{trailing_html(st)}</td>"
+            f"<td>{_money(row['prior_close'])}{trailing_html(st)}{sma_html(st, row['live_spot'], now)}</td>"
             f"<td>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td class='shl'><span class='nw'>{_money(row['session_high'])} –</span><br><span class='nw'>{_money(row['session_low'])}</span>"
@@ -982,7 +1010,12 @@ td.shl{width:1%;min-width:96px}.shl .nw{white-space:nowrap}.shl .pin{white-space
 .trail .green{color:#138a36;font-weight:700}.trail .red{color:#c62828;font-weight:700}.trail .gray{color:#7d8590}
 .volx .green{color:#138a36}.volx .red{color:#c62828}.volx .gray{color:#7d8590}
 .smat{border-collapse:collapse;margin-top:4pt;width:auto}
-.smat td{border:1px solid #ccc !important;padding:1.5pt 4.5pt;font-size:11.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
+.smat td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;vertical-align:top;text-align:left}
+.smat small{font-size:8pt}
+.gamt{border-collapse:collapse;margin-top:4pt;width:100%}
+.gamt td{border:1px solid #ccc !important;padding:1pt 4pt;font-size:9.5pt;line-height:1.2;white-space:nowrap;text-align:left}
+.gamt td.gto div{white-space:normal;font-size:8.5pt;width:0;min-width:100%}
+.gamt .callt{color:#138a36;font-weight:700}.gamt .putt{color:#c62828;font-weight:700}
 .r3{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .skewc{margin-top:2pt;padding-top:2pt;border-top:1px dashed #c5cbd6}
 .mgmt{min-width:150px}
@@ -1060,7 +1093,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-23a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-23b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

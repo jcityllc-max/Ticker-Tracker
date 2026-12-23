@@ -954,11 +954,29 @@ ok("before the first candle closes the row shows (DMX, action) as display only: 
    _pr is not None and _pr.get("provisional") and _pr["signal_code"] == "WAIT" and _pr.get("dmx") is not None
    and not _ps["call_lock"] and not _ps["put_lock"] and not _ps["tracked"] and _ps["position"] is None
    and not _said and "first candle forming" in _pv, (_pr and _pr.get("prov_signal"), _said, _pv))
+# GAMMA LEVELS table under the spot (user's request): short / long / zero gamma + where spot gravitates; SMAs under prior close
+_gch = [{"strike": 95.0, "type": "put", "gamma": 0.05, "oi": 9000}, {"strike": 100.0, "type": "call", "gamma": 0.04, "oi": 1000},
+        {"strike": 100.0, "type": "put", "gamma": 0.04, "oi": 1200}, {"strike": 105.0, "type": "call", "gamma": 0.05, "oi": 8000}]
+_glv = of_.gamma_levels(_gch, 103.0)
+_gst = {"chain": _gch}
+_gup = tar_.gamma_html(_gst, {"gamma": {"zero_gamma_level": 100.2}}, 103.0)
+_gdn = tar_.gamma_html(_gst, {"gamma": {"zero_gamma_level": 100.2}}, 97.0)
+_gfz = tar_.gamma_html(_gst, {"gamma": {"zero_gamma_level": 100.2}}, 100.5)
+_gno = tar_.gamma_html({}, {"gamma": {"zero_gamma_level": 100.2}}, 103.0)
+ok("gamma levels: short = most negative GEX strike, long = most positive; gravitating to long above zero γ, "
+   "short below, flip zone near it; table order Short / Long / Zero",
+   _glv["short"] == 95.0 and _glv["long"] == 105.0 and "Gravitating to ▲ <b>Long γ $105.00" in _gup
+   and "Gravitating to ▼ <b>Short γ $95.00" in _gdn and "flip zone" in _gfz and "waiting for the option chain" in _gno
+   and _gup.index("Short γ") < _gup.index("Long γ") < _gup.index("Zero γ") < _gup.index("Gravitating"), (_glv, _gup))
+_snw = tar_.sma_html({"hist_d": None}, 100.0, at(10, 0))
+ok("SMA table moved under the prior close (own function), the spot cell holds the gamma table",
+   "SMAs: loading" in _snw and "smat" not in tar_.spot_extras({"hist_d": None}, None, 100.0, at(10, 0))
+   and "gamt" in tar_.spot_extras({}, None, 100.0, at(10, 0)), _snw)
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23b" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1041,7 +1059,7 @@ ok("SMAs: today counts when today's range touches the SMA; too little history ->
    and sm_.parse_daily([{"begins_at": "2026-12-17T00:00:00Z", "high_price": "1", "low_price": "1", "close_price": "1"},
                         {"begins_at": "2026-12-16T00:00:00Z", "high_price": "2", "low_price": "1", "close_price": "1.5"}],
                        _date(2026, 12, 17)) == [{"d": _date(2026, 12, 16), "high": 2.0, "low": 1.0, "close": 1.5}])
-ok("report: under the spot price - live session VWAP line, then SMA 10d / 50d / 200d each in its own cell with the breach under it",
+ok("report: live session VWAP line under the spot, SMA 10d / 50d / 200d each in its own cell with the breach under it (prior close)",
    "VWAP (session, live) <b>$" in nw and "<table class='smat'><tr><td>SMA 10d <b>$" in nw and "<small>breached " in nw
    and "SMA 200d <b>n/a</b>" in nw and "Session VWAP (accumulated from 9:30, live)" in nw,
    re.sub(r"<[^>]+>", " | ", nw[nw.find("VWAP (session"):])[:400])
@@ -1201,6 +1219,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 170
+TOTAL = 172
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

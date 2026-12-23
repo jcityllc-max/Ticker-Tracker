@@ -156,3 +156,22 @@ def voi_reading(r: dict | None) -> dict | None:
     rel = c / p if p > 0 else None
     dot = "gray" if rel is None else "green" if rel >= VOI_EDGE else "red" if rel <= 1 / VOI_EDGE else "gray"
     return {"call": c, "put": p, "rel": rel, "dot": dot}
+
+
+def gamma_levels(rows: list[dict] | None, spot: float | None) -> dict | None:
+    """GAMMA LEVELS (user's request, Dec 23 2026): net dealer gamma exposure per strike, same sign convention as the
+    engine's zero-gamma math (calls +, puts -, gamma x OI x 100 x spot^2 x 1%). Long gamma = strike with the largest
+    positive GEX, short gamma = strike with the most negative GEX. Information only, never a signal; not backtested."""
+    if not rows or not spot:
+        return None
+    gex: dict = {}
+    for r in rows:
+        g, oi = r.get("gamma") or 0.0, r.get("oi") or 0.0
+        sign = 1.0 if str(r.get("type", "")).lower() == "call" else -1.0
+        gex[float(r["strike"])] = gex.get(float(r["strike"]), 0.0) + sign * g * oi * 100.0 * spot * spot * 0.01
+    if not gex:
+        return None
+    lg = max(gex, key=gex.get)
+    sg = min(gex, key=gex.get)
+    return {"long": lg if gex[lg] > 0 else None, "long_gex": gex[lg] if gex[lg] > 0 else None,
+            "short": sg if gex[sg] < 0 else None, "short_gex": gex[sg] if gex[sg] < 0 else None}
