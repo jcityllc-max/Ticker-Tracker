@@ -48,7 +48,7 @@ python3 scripts/robinhood_executor.py                    # no flag: runs as an M
 ```
 
 Run all three test scripts after any change; they must print `45/45 passed`, `169/169 passed` and
-`34/34 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+`36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -61,6 +61,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   one-time code; no answer within `--approval-timeout` = skipped; Reject / timeout re-arms the
   lock and holds the action 5 min (no re-prompting). Approving an entry also approves its
   automatic exit (an exit that waits for a tap could strand a position). Never weaken this.
+  ntfy.sh RATE LIMIT (Dec 23 2026: "ANT not entered. HTTP Error 429" - the approval prompt was refused before it reached
+  the phone, no order sent): ntfy allows a burst of ~60 requests then ~1 per 5 s, so `phone_approval` checks replies every
+  `REPLY_POLL_S` 5 s (was 2 s), STOP at most every `CMD_EVERY_S` 20 s (the session polls every 5 s), and re-sends a
+  notification refused with 429 after `RATE_WAITS` 5 / 10 / 20 s (a 429 is not accepted, so no duplicate), then gives up.
 - Live Take Action safety: the buy is always placed at the approved limit, never higher;
   entry window re-checked after approval; buying power checked before prompting; limits
   `--max-trades-day` (default 3) and `--max-daily-loss` (default $100, estimated from limit

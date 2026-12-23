@@ -223,6 +223,35 @@ ok("phone: notification has Approve/Reject buttons posting to the reply topic",
    and p["topic"] == "tt-a" and p["priority"] == 5)
 srv.replies.append((srv.t + 1, "stop"))
 ok("phone: STOP typed in the reply topic is picked up", "STOP" in pa.poll_commands())
+# ntfy.sh rate limit (Dec 23 2026: HTTP 429 kept an ANT approval off the phone)
+import urllib.error
+class RateNtfy(FakeNtfy):
+    def __init__(self, fails):
+        super().__init__(); self.fails, self.gets = fails, 0
+    def http(self, method, url, body=None, headers=None, timeout=15):
+        if method == "POST" and self.fails:
+            self.fails -= 1
+            raise urllib.error.HTTPError(url, 429, "Too Many Requests", {}, None)
+        if method == "GET":
+            self.gets += 1
+        return super().http(method, url, body, headers, timeout)
+rs = RateNtfy(2)
+pr = phone_approval.PhoneApprover("tt-b", "tt-b-reply", "https://ntfy.example", None, http=rs.http,
+                                  clock=lambda: rs.t, sleep=rs.sleep)
+pr.notify("t", "m")
+ok("phone: a 429 notification is retried after a wait and gets through", len(rs.published) == 1 and rs.fails == 0)
+rs.fails = 9
+try:
+    pr.notify("t", "m"); gave_up = False
+except urllib.error.HTTPError:
+    gave_up = True
+rs.fails = 0
+_g0 = rs.gets; pr.request("t", "m", timeout_s=60); _waits = rs.gets - _g0
+rs.replies.append((rs.t + 1, "stop")); rs.t += 2
+_first = pr.poll_commands(); rs.replies.append((rs.t + 1, "stop")); rs.t += 5; _second = pr.poll_commands()
+rs.t += 20; _third = pr.poll_commands()
+ok("phone: gives up after 3 retries; approval checks every 5 s; STOP checked at most every 20 s",
+   gave_up and _waits <= 12 and "STOP" in _first and _second == [] and "STOP" in _third, (gave_up, _waits, _first, _second, _third))
 ok("phone: topic names are unique and private-length", len(set(phone_approval.new_topic_names()[0] for _ in range(20))) == 20
    and len(phone_approval.new_topic_names()[0]) >= 15)
 try:
@@ -280,6 +309,6 @@ summ_n, lines_n, calls_n = live(steep_market(), phone_n, engine="regime", max_tr
 ok("live 3-Regime: rejected on the phone -> no order at all", phone_n.requests and not orders(calls_n, "order_buy_option_limit"),
    len(phone_n.requests))
 
-TOTAL = 34
+TOTAL = 36
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
