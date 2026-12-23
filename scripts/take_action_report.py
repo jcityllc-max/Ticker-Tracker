@@ -765,6 +765,12 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
         return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>⏸️ <b>Wait</b>: "
                 f"{to.lower()} direction not validated yet", "exit", True)
     lean = "Call" if spot >= row["vwap"] else "Put"
+    if row.get("provisional"):   # 9:30-9:35: first candle still forming (display only, nothing locks or trades)
+        seen = {"BUY_CALL": "Buy Call", "BUY_PUT": "Buy Put", "REVERSAL_CALL": "Reversal → Call",
+                "REVERSAL_PUT": "Reversal → Put", "EXIT_FAST": "Exit Fast"}.get(row.get("prov_signal"))
+        return (f"⏸️ <b>Wait</b> · leaning {lean} ({'above' if lean == 'Call' else 'below'} VWAP)<br>"
+                f"<small class='muted'>first candle forming{' · engine reads ' + seen if seen else ''} · "
+                f"triggers lock from 9:35</small>", "wait", False)
     # user's request: short; the projected triggers are already in the Trigger column (climax in section 2)
     return f"⏸️ <b>Wait</b> · leaning {lean} ({'above' if lean == 'Call' else 'below'} VWAP)", "wait", False
 
@@ -1054,7 +1060,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-22a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-23a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

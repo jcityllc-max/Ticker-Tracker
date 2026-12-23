@@ -939,11 +939,26 @@ ok("volume since open shows from the first minute (forming candle), the page rel
    _v0 and _v0["vol"] == 250000.0 and _v0["at"] == at(9, 31) and _v1 is None
    and tar_._refresh_in(at(9, 28), 300) == 140 and tar_._refresh_in(at(9, 0), 300) == 300
    and tar_._refresh_in(at(10, 0), 30) == 30, (_v0, tar_._refresh_in(at(9, 28), 300)))
+# 9:30-9:35 provisional row (user: DMX / Algorithmic Action came after 9:35): display only, nothing locks or trades
+_pm = Market("NVDA", 120.0, path=lambda m: 0.08 * m)
+_pb = ta.completed_bars(ta.parse_bars(_pm.intraday_raw(at(9, 31, 30))), at(9, 31, 30))
+_pall = ta.parse_bars(_pm.intraday_raw(at(9, 31, 30)))
+_pf = [b for b in _pall if b["t"] == at(9, 30)][0]
+_ps = tas.new_state()
+_said = []
+tas.step("NVDA", _ps, at(9, 31, 30), _pm.spot(at(9, 31, 30)), _pb, {"prior_close": 120.0, "atr_5": 3.0}, [],
+         tas.ReportBroker(1, True, lambda *a, **k: _said.append(a)), lambda *a, **k: _said.append(a), forming=_pf)
+_pr = _ps["row"]
+_pv = tar_.action_view(_ps, _pr, at(9, 31, 30))[0] if _pr else ""
+ok("before the first candle closes the row shows (DMX, action) as display only: Wait, no lock, no trade, no log",
+   _pr is not None and _pr.get("provisional") and _pr["signal_code"] == "WAIT" and _pr.get("dmx") is not None
+   and not _ps["call_lock"] and not _ps["put_lock"] and not _ps["tracked"] and _ps["position"] is None
+   and not _said and "first candle forming" in _pv, (_pr and _pr.get("prov_signal"), _said, _pv))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-22a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1186,6 +1201,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 169
+TOTAL = 170
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

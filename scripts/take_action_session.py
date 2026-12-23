@@ -1427,6 +1427,36 @@ def regime_signal(r: dict | None, row: dict, lock: dict | None = None) -> tuple[
     return ("BUY_CALL" if call else "BUY_PUT"), dict(row, call_tp=r["call_tp"], put_tp=r["put_tp"], action_md=md, r3=True)
 
 
+def provisional_row(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict, chain: list[dict],
+                    anchor: dict, forming: dict) -> None:
+    """9:30-9:35, before today's first 5-min candle closes (user, Dec 23 2026: DMX state and Algorithmic Action
+    appeared only after 9:35; wants every table up at 9:30): the engine reads the candle still forming (updated with
+    the live spot) for DISPLAY ONLY. Nothing locks, logs, alerts or trades on it: no update_locks / track_locks /
+    momentum / regime lock / entry; a Buy reading is shown as Wait with the engine's lean (`prov_signal` keeps it)."""
+    fc = {**forming, "high": max(forming["high"], spot), "low": min(forming["low"], spot), "close": spot}
+    allb = bars + [fc]
+    vwap = ta.session_vwap(allb, now.date())
+    if vwap is None:
+        return
+    item = {
+        "ticker": sym, "prior_close": daily["prior_close"], "live_spot": spot,
+        "session_high": fc["high"], "session_low": fc["low"], "vwap": vwap, "atr_5": daily["atr_5"],
+        "bars": [{k: b[k] for k in ("high", "low", "close", "volume")} for b in allb],
+        "options_chain": chain, "prior_action": None, "exhaustion_spot": None, "active_position_side": None,
+        "locked_call_trigger": None, "locked_put_trigger": None,
+        "minutes_left": (16 * 60) - (now.hour * 60 + now.minute + now.second / 60),
+        "vol_pace_30m": None, "iv_atm": remaining_iv(st, now), "catalyst_mult": catalyst_mult(st, now)[0], "mom_30m": None,
+    }
+    row = eng.evaluate_ticker_row(item, anchor)
+    row["provisional"] = True
+    row["prov_signal"] = row["signal_code"]
+    if row["signal_code"] != "WAIT":
+        row["signal_code"] = "WAIT"   # not actionable before the first completed candle
+    st["row"] = row
+    st["bars"] = bars
+    st["forming"] = forming
+
+
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
          chain: list[dict], broker, say, forming: dict | None = None, momentum: bool | None = None) -> None:
     anchor = eng.resolve_dynamic_anchor(now)
@@ -1440,6 +1470,9 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         st["regime"] = anchor["regime"]
 
     today = [b for b in bars if b["t"].date() == now.date()]
+    if not today and now.time() >= ex.MARKET_OPEN and forming and forming["t"].date() == now.date():
+        provisional_row(sym, st, now, spot, bars, daily, chain, anchor, forming)
+        return
     vwap = ta.session_vwap(bars, now.date())
     if not today or vwap is None:
         return
@@ -2438,7 +2471,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     if not daily:
                         daily = fetch_daily(tickers, now)
                     spots = fetch_spots(tickers, extended=not ex.market_open(now))
-                    if now.time() >= ex.MARKET_OPEN and (not bars if after else now.timestamp() - bars_at >= BAR_REFRESH_S):
+                    if now.time() >= ENGINE_START and (not bars if after else now.timestamp() - bars_at >= BAR_REFRESH_S):
                         bars, bars_at = fetch_intraday(tickers, now, forming), now.timestamp()
                 except Exception as e:
                     say("-", "DATA", f"market data request failed: {e}")
@@ -2451,6 +2484,17 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                                 "note": "pre-market: engine starts after the 9:30 open" if now.time() < ex.MARKET_OPEN
                                 else "waiting for enough session bars"}
                     if spot is None or d is None or len(bars.get(sym, [])) < MIN_BARS:
+                        continue
+                    if now.time() < ex.MARKET_OPEN:
+                        # WARM-UP from 9:25 (user, Dec 23 2026: tables must be up at 9:30): option chains are already
+                        # loaded at the open (reused until CHAIN_REFRESH_S); put/call and flow start in session as before
+                        if now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
+                            chain_at[sym] = now.timestamp()
+                            try:
+                                chains[sym] = fetch_chain_greeks(sym, spot)[1]
+                            except Exception as e:
+                                chains.setdefault(sym, [])
+                                say(sym, "DATA", f"option chain unavailable: {e}")
                         continue
                     if sym not in caught:   # started late or after the close: rebuild today first
                         caught.add(sym)

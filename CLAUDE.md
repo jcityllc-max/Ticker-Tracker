@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `169/169 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `170/170 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -235,6 +235,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   `logs/session_report.html` (`session_report_target`, so the two never overwrite each other); a report failure
   must never stop a session. TRADING ENGINE START (user's rule): a paper / live session started before
   `ENGINE_START` 9:25 ET waits (no login, no trading) until 9:25.
+  TABLES UP AT 9:30 (user, Dec 23 2026: DMX state / Algorithmic Action came only after 9:35): (1) the report fetches
+  5-min candles and option chains from `ENGINE_START` 9:25 (warm-up; chains reused at the open until `CHAIN_REFRESH_S`;
+  put/call and flow still start in session); (2) 9:30-9:35, before today's first candle closes, `step` calls
+  `provisional_row`: the engine reads the candle still forming for DISPLAY ONLY (`row['provisional']`; a Buy / Reversal
+  reading is stored in `prov_signal` and shown as Wait + "first candle forming · engine reads … · triggers lock from 9:35").
+  No locks, tracking, momentum, 3-Regime lock, range log, ACTION messages or entries from it, in any mode.
   Put/Call block (user's format; `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
   (`.pcr`), one line: `puts/calls = ratio · last check <previous reading> · from open <change>` on
   today's volume of the fetched chain (nearest expiry, strikes within `CHAIN_STRIKE_PCT`, refreshed
