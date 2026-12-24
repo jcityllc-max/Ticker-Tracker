@@ -108,9 +108,20 @@ def r3_early_tier(pos: dict, bid: float | None, now: datetime) -> tuple[str, flo
     return None
 
 
+def _mins_to_close(now: datetime) -> float:
+    c = ex.session_close(now.date())
+    return (c.hour * 60 + c.minute) - (now.hour * 60 + now.minute + now.second / 60)
+
+
+def _nt(now: datetime) -> dtime:
+    """Clock time for the session's close-related rules: on an early-close day (1:00 PM) the last hour reads as
+    15:00-16:00, so 3:57 / 3:30 / 3:28 rules fire at 12:57 / 12:30 / 12:28 (`ex.nominal`; user, Dec 24 2026)."""
+    return ex.nominal(now).time()
+
+
 def r3_max_hold(entry_at: datetime) -> int | None:
     for end, secs in R3_HOLD_SCHEDULE:
-        if entry_at.time() < end:
+        if _nt(entry_at) < end:
             return secs
     return None
                                    # (the 15:31-15:56 window is for later expiries only; stock unaffected)
@@ -166,11 +177,11 @@ STOCK_HOLD_SCHEDULE = ((dtime(10, 1), 0, 30 * 60),        # 09:30-10:00: climax 
 
 def stock_hold(entry_at: datetime) -> dict:
     """Hold rule for a stock position by entry time. After 15:30: no early exits, sold at 15:57."""
-    t = entry_at.time()
+    t = _nt(entry_at)
     for before, lo, hi in STOCK_HOLD_SCHEDULE:
         if t < before:
             return {"min_hold": lo, "max_hold": hi, "close_at": None}
-    return {"min_hold": None, "max_hold": None, "close_at": STOCK_CLOSE}
+    return {"min_hold": None, "max_hold": None, "close_at": ex.ct(STOCK_CLOSE, entry_at.date())}
 
 
 # STOCK profit tiers (user's rule; paper stock only until approved for live, `pos["tiers"]`): the take-profit
@@ -186,7 +197,7 @@ def stock_tier(pos: dict, spot: float, now: datetime) -> str | None:
     -> sell (reason). Below 10% of the way no floor yet (the 5% stop still applies)."""
     if not pos.get("tiers") or pos["tp"] <= pos["entry_fill"]:
         return None
-    t = now.time()
+    t = _nt(now)
     early = pos["entry_at"].time() < dtime(10, 0) and t >= STOCK_TIER_WINDOWS[0][0]
     late = STOCK_TIER_WINDOWS[1][0] <= t < STOCK_TIER_WINDOWS[1][1]
     if not (early or late):
@@ -202,7 +213,7 @@ def stock_tier(pos: dict, spot: float, now: datetime) -> str | None:
 
 def stock_exit_reason(pos: dict, spot: float, now: datetime) -> str | None:
     held = (now - pos["entry_at"]).total_seconds()
-    if now.time() >= STOCK_CLOSE:
+    if _nt(now) >= STOCK_CLOSE:   # 12:57 on an early-close day
         return "CLOSE_3:57"
     if pos.get("stop") and spot <= pos["stop"]:
         return f"STOP_LOSS_{int(round(pos['stop_pct'] * 100))}PCT"
@@ -231,7 +242,7 @@ def stock_plan(h: dict, tp: float) -> str:
 def max_hold_seconds(entry_at: datetime) -> int:
     """Time limit for a trade that has not reached the Parabolic Climax, by its entry time."""
     for before, seconds in HOLD_SCHEDULE:
-        if entry_at.time() < before:
+        if _nt(entry_at) < before:
             return seconds
     return HOLD_SCHEDULE[-1][1]
 
@@ -248,16 +259,19 @@ def plain(md: str) -> str:
     return re.sub(r"\s+", " ", s).strip()
 
 
-def window_text(stock: bool) -> str:
+def window_text(stock: bool, d=None) -> str:
+    """The buy windows as text; with a date, in that day's real times (early-close day: 15:31 -> 12:31)."""
     wins = STOCK_BUY_WINDOWS if stock else OPTION_BUY_WINDOWS
+    if d is not None:
+        wins = tuple((ex.ct(a, d), ex.ct(b, d)) for a, b in wins)
     last = lambda t: (datetime.combine(datetime(2000, 1, 1).date(), t) - timedelta(minutes=1)).time()
     return " and ".join(f"{a:%H:%M}-{last(b):%H:%M}" for a, b in wins)
 
 
 def zero_dte_block(opt: dict, now: datetime) -> str | None:
     """User's rule: no buying a contract that expires today from 15:28 on."""
-    if str(opt.get("expiration")) == now.strftime("%Y-%m-%d") and now.time() >= ZERO_DTE_BUY_END:
-        return f"0DTE contract: no buys from {ZERO_DTE_BUY_END:%H:%M}"
+    if str(opt.get("expiration")) == now.strftime("%Y-%m-%d") and _nt(now) >= ZERO_DTE_BUY_END:
+        return f"0DTE contract: no buys from {ex.ct(ZERO_DTE_BUY_END, now.date()):%H:%M}"
     return None
 
 
@@ -266,9 +280,9 @@ def window_block(now: datetime, stock: bool) -> str | None:
     if in_anchor_block(now):
         return "11:00 anchor transition window (10:55-11:00)"
     wins = STOCK_BUY_WINDOWS if stock else OPTION_BUY_WINDOWS
-    if any(a <= now.time() < b for a, b in wins):
+    if any(a <= _nt(now) < b for a, b in wins):
         return None
-    return f"outside the {'stock' if stock else 'option'} buy window ({window_text(stock)})"
+    return f"outside the {'stock' if stock else 'option'} buy window ({window_text(stock, now.date())})"
 
 
 def in_anchor_block(now: datetime) -> bool:
@@ -952,7 +966,7 @@ def catalyst_mult(st: dict, now: datetime) -> tuple[float, str]:
             t = datetime.strptime(e["time"], "%I:%M %p").time()
         except (KeyError, ValueError):
             continue
-        if e.get("verified") is not False and e.get("date") == now.date() and now.time() < t < dtime(16, 0):
+        if e.get("verified") is not False and e.get("date") == now.date() and now.time() < t < ex.session_close(now.date()):
             mult, notes = max(mult, eng.CATALYST_MACRO_AHEAD), notes + [f"{e.get('label', 'macro')} {e['time']}"]
     er = info.get("earnings") or {}
     d, tm = er.get("date"), er.get("timing", "")
@@ -987,7 +1001,7 @@ def save_flow(states: dict, now: datetime, kind: str) -> None:
 def save_pins(states: dict, now: datetime, path: str | None = None) -> None:
     """From 15:30 (when the dealer pin shows) keep each ticker's latest pin / max pain; the last one written is the
     day's final pin, shown before the next session's open (user's request). Never raises."""
-    if now.time() < report.PIN_FROM or now.weekday() >= 5:
+    if _nt(now) < report.PIN_FROM or not ex.trading_day(now.date()):
         return
     path = path or PINS_FILE
     try:
@@ -1328,7 +1342,7 @@ def regime_extension(sym: str, st: dict, pos: dict, spot: float, now: datetime, 
         bid = None
     if bid is not None and bid < w["floor"]:
         price, reason = w["floor"], "CLIMAX_TP_FLOOR"
-    elif now >= w["until"] or now.time() >= ABANDON:
+    elif now >= w["until"] or _nt(now) >= ABANDON:
         if bid is None:
             return
         price, reason = max(bid, w["floor"]), "CLIMAX_2MIN_EXTENSION"
@@ -1376,7 +1390,7 @@ def regime_reading(sym: str, st: dict, now: datetime, spot: float, bars: list[di
             iv = (fs["iv"][0] + fs["iv"][1]) / 2
         r = rg.evaluate(rg.TickerInput(sym, spot, trig[0], trig[1], int(d["dmx_score"]), float(d["adx_raw"]),
                                        bool(d["adx_expanding"]), 0.0, float(row["gamma"]["zero_gamma_level"]),
-                                       float(daily["atr_5"]), iv), now)
+                                       float(daily["atr_5"]), iv), ex.nominal(now))
         if now.time() < dtime(9, 35) and r["state"] == "Wait" and not r["why"].startswith("needs"):
             r["why"] = "pre-9:35 AM: no confidence reading available"
         r["candle"] = bars[-1]["t"]
@@ -1444,7 +1458,7 @@ def provisional_row(sym: str, st: dict, now: datetime, spot: float, bars: list[d
         "bars": [{k: b[k] for k in ("high", "low", "close", "volume")} for b in allb],
         "options_chain": chain, "prior_action": None, "exhaustion_spot": None, "active_position_side": None,
         "locked_call_trigger": None, "locked_put_trigger": None,
-        "minutes_left": (16 * 60) - (now.hour * 60 + now.minute + now.second / 60),
+        "minutes_left": _mins_to_close(now),
         "vol_pace_30m": None, "iv_atm": remaining_iv(st, now), "catalyst_mult": catalyst_mult(st, now)[0], "mom_30m": None,
     }
     row = eng.evaluate_ticker_row(item, anchor)
@@ -1460,7 +1474,7 @@ def provisional_row(sym: str, st: dict, now: datetime, spot: float, bars: list[d
 
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
          chain: list[dict], broker, say, forming: dict | None = None, momentum: bool | None = None) -> None:
-    anchor = eng.resolve_dynamic_anchor(now)
+    anchor = eng.resolve_dynamic_anchor(ex.nominal(now))
     if st["regime"] != anchor["regime"]:
         if st["regime"] is not None:
             # user's rule: a lock ends only on a technical reversal, at its climax, or when it fires;
@@ -1494,7 +1508,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         "locked_call_trigger": st["call_lock"]["price"] if st["call_lock"] else None,
         "locked_put_trigger": st["put_lock"]["price"] if st["put_lock"] else None,
         # REMAINING-DAY RANGE inputs (user's rule): minutes to the close, last 30 min volume pace, 30-min momentum
-        "minutes_left": (16 * 60) - (now.hour * 60 + now.minute + now.second / 60),
+        "minutes_left": _mins_to_close(now),
         "vol_pace_30m": vp.recent_pace(st.get("hist_h"), today, now.date()),
         "iv_atm": remaining_iv(st, now),
         "catalyst_mult": catalyst_mult(st, now)[0],
@@ -1554,7 +1568,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
             bid = None  # no quote this poll: stop loss checked again next poll
         pos["last_bid"] = bid
         if ((pos["side"] == "call" and spot >= pos["tp"]) or (pos["side"] == "put" and spot <= pos["tp"])) \
-                and getattr(broker, "engine", "take_action") == "regime" and now.time() < ABANDON:
+                and getattr(broker, "engine", "take_action") == "regime" and _nt(now) < ABANDON:
             # user's 3-Regime rule: hold 2 more minutes; the take-profit (or stop) value is the floor
             floor = max(bid or 0.0, stop_bid)
             pos["ext"] = {"until": now + timedelta(seconds=R3_EXTENSION_S), "floor": floor, "spot": spot}
@@ -1582,7 +1596,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
                 f"{pos['entry_fill']:.2f})")
         elif pos["max_hold"] is not None and (now - pos["entry_at"]).total_seconds() >= pos["max_hold"]:
             reason = f"TIME_LIMIT_{pos['max_hold'] // 60}MIN"
-        elif now.time() >= ABANDON:
+        elif _nt(now) >= ABANDON:
             reason = "SAFETY_CLOSE_3:57"
         elif sig == "EXIT_FAST" and not pos.get("exit_fast_noted"):
             pos["exit_fast_noted"] = True
@@ -2322,7 +2336,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
             now = ex._now()
             holding = any(st["position"] for st in states.values()) or broker.busy()
             if not ex.market_open(now) and not holding:
-                if now.weekday() >= 5 or now.time() >= ex.MARKET_CLOSE:
+                if not ex.trading_day(now.date()) or now.time() >= ex.session_close(now.date()):
                     say("-", "CLOSED", "market closed; ending session")
                     break
                 if not waiting_announced:
@@ -2451,8 +2465,8 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
     try:
         while days is None or done < days:
             now = ex._now()
-            if now.weekday() >= 5 or not (start <= now.time() < end):
-                time.sleep(min(poll_s, 60))
+            if not ex.trading_day(now.date()) or not (start <= now.time() < ex.ct(end, now.date())):
+                time.sleep(min(poll_s, 60))   # weekends and exchange holidays: no report
                 continue
             day = now.date()
             states = {t: new_state() for t in tickers}
@@ -2466,9 +2480,9 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
             info_at: dict = {}
             while True:
                 now = ex._now()
-                if now.date() != day or now.time() >= end:
+                if now.date() != day or now.time() >= ex.ct(end, day):   # 14:00 on an early-close day
                     break
-                after = now.time() >= ex.MARKET_CLOSE
+                after = now.time() >= ex.session_close(now.date())
                 try:
                     if not daily:
                         daily = fetch_daily(tickers, now)
@@ -2511,7 +2525,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                         if states[sym]["row"]:
                             states[sym]["row"]["live_spot"] = spot
                         fl = states[sym].get("flow")
-                        if not (fl and fl["day"] == now.date() and fl["snaps"][-1]["t"].time() >= ex.MARKET_CLOSE) \
+                        if not (fl and fl["day"] == now.date() and fl["snaps"][-1]["t"].time() >= ex.session_close(now.date())) \
                                 and now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
                             chain_at[sym] = now.timestamp()   # one snapshot of the day's final option volumes
                             try:

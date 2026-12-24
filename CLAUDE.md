@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `174/174 passed` and
+Run all three test scripts after any change; they must print `45/45 passed`, `175/175 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -107,7 +107,14 @@ days and take several minutes; run them in the background. Add a test to the fak
 - Batch: trades run in parallel (`max_parallel`); the abandon cutoff is checked before every entry.
 - `emergency_flatten_all` cancels all open option orders, then closes **long** positions only;
   shorts are listed, never sold.
-- No entries outside 9:30-16:00 ET weekdays (`market_open`; holidays not modelled).
+- No entries outside 9:30-16:00 ET weekdays (`market_open`). EXCHANGE CALENDAR (user, Dec 24 2026: half sessions were
+  not known): `ex.MARKET_HOLIDAYS` / `ex.EARLY_CLOSES` (1:00 PM) for 2026-2027 from NYSE / ICE's calendar (later years
+  unknown - extend each year); `market_open` / `trading_day` / `session_close`. On an early-close day the session's
+  close-related rules read `ex.nominal(now)` (`_nt`: real 12:00-13:00 counts as 15:00-16:00), so the 15:57 safety /
+  stock close fire at 12:57, 0DTE cutoff 12:28, afternoon buy window 12:31-12:56, hold schedules, stock tiers, pins
+  (12:30 / 12:45) and the user's engines (`resolve_dynamic_anchor`, `regime_engine.evaluate` get `nominal`) line up with
+  the 13:00 close; `ex.ct` moves close-tied constants for display / loop ends (report ends 14:00). Sessions and the report
+  do nothing on holidays. The morning (9:30-12:00) is unchanged.
 - Trigger and exit rules live in `_triggered` / `_exit_reason` and are shared by live and paper
   mode. Change them there, never in one mode only.
 - Paper mode (`run_paper_session` and `_paper_*`) must never call an `rh.orders` function; the

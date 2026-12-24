@@ -19,6 +19,7 @@ import os
 import re
 from datetime import datetime, timedelta, time as dtime
 
+import robinhood_executor as ex
 import take_action_engine as eng
 import options_flow as oflow
 import walls
@@ -501,9 +502,10 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
     steadily whatever the distance (the last reading is kept if a chain fetch misses). Nearest expiry's chain; information only, never a signal."""
     fs = oflow.summary(st, now) or {}
     lp = st.get("last_pin") or {}
-    if lp.get("date") == now.date().isoformat() and now.time() >= PIN_FROM:   # restarted after 15:30: saved pin
+    nt = ex.nominal(now).time()   # early-close day: 3:30 / 3:45 rules at 12:30 / 12:45 (user, Dec 24 2026)
+    if lp.get("date") == now.date().isoformat() and nt >= PIN_FROM:   # restarted after 15:30: saved pin
         fs = {"pin": fs.get("pin") or lp.get("pin"), "max_pain": fs.get("max_pain") or lp.get("max_pain")}
-    if now.time() >= PIN_ALWAYS_FROM:   # steady from 3:45 PM: a missing reading never blanks a level already shown
+    if nt >= PIN_ALWAYS_FROM:   # steady from 3:45 PM: a missing reading never blanks a level already shown
         seen = st.setdefault("pin_seen", {})
         if seen.get("date") != now.date().isoformat():
             seen.clear(); seen["date"] = now.date().isoformat()
@@ -515,10 +517,10 @@ def pin_html(st: dict, spot: float | None, now: datetime) -> str:
         return ""
     out = []
     pin = fs.get("pin")
-    if pin and now.time() >= PIN_FROM:
+    if pin and nt >= PIN_FROM:
         out.append(f"📌 Dealer pin <b>{_money(pin)}</b>")   # no % next to it (user's request, Dec 23 2026)
     mp = fs.get("max_pain")
-    t = now.time()
+    t = nt
     in_window = any(a <= t <= b for a, b in MAX_PAIN_WINDOWS)
     if mp and (t >= PIN_ALWAYS_FROM or (in_window and abs(mp / spot - 1) * 100 <= MAX_PAIN_PCT)):
         out.append(f"Max pain <b>{_money(mp)}</b>")
@@ -1127,7 +1129,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
                 trackers: list[dict] | None = None) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
-    anchor = eng.resolve_dynamic_anchor(now)
+    anchor = eng.resolve_dynamic_anchor(ex.nominal(now))
     hold_text = hold_text or "options: by entry time 15 min (before 12:00) / 5 min / 2 min (after 15:30)"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -1139,7 +1141,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-23e · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-24a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_section1(tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

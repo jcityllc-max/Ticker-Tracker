@@ -990,11 +990,29 @@ _fhtml = tar_.spot_extras(_fst, {"vwap": 102.0, "gamma": {"gamma_state": "Gamma 
 ok("restart after the close: gamma status and levels come from the saved option-chain snapshot",
    "Long γ</td><td><b>$105.00" in _fhtml and "Short γ</td><td><b>$95.00" in _fhtml and "Gamma: <b" in _fhtml
    and "waiting for the option chain" not in _fhtml, _fhtml[:600])
+# EXCHANGE CALENDAR (user, Dec 24 2026: half sessions not known): 1:00 PM early close, holidays
+_hd = lambda h, m: datetime(2026, 12, 24, h, m, tzinfo=ex.EST)
+_xm = lambda h, m: datetime(2026, 12, 25, h, m, tzinfo=ex.EST)
+_spos = {"entry_at": _hd(10, 40), "stop": 0.0, "stop_pct": 0.05, "tp": 999.0, "entry_fill": 100.0, "close_at": None,
+         "min_hold": 0, "max_hold": 10 ** 6}
+ok("half day Dec 24: market open until 13:00 only, safety close / 0DTE / buy windows / hold rules move 3 h earlier; "
+   "Dec 25 holiday closed",
+   ex.market_open(_hd(12, 59)) and not ex.market_open(_hd(13, 0)) and not ex.market_open(_xm(10, 0))
+   and ex.market_open(at(15, 59)) and ex.session_close(_hd(9, 0).date()) == ex.EARLY_CLOSE
+   and tas._nt(_hd(12, 57)) >= tas.ABANDON and tas._nt(_hd(12, 56)) < tas.ABANDON and tas._nt(_hd(11, 0)) == ex.dtime(11, 0)
+   and tas.stock_exit_reason(_spos, 101.0, _hd(12, 57)) == "CLOSE_3:57" and tas.stock_exit_reason(_spos, 101.0, _hd(12, 50)) is None
+   and tas.window_block(_hd(12, 10), False) and not tas.window_block(_hd(12, 40), False) and not tas.window_block(_hd(12, 50), True)
+   and tas.window_block(_hd(12, 58), True) == "outside the stock buy window (09:33-12:56)"
+   and tas.zero_dte_block({"expiration": "2026-12-24"}, _hd(12, 28)) == "0DTE contract: no buys from 12:28"
+   and tas.max_hold_seconds(_hd(12, 40)) == 120 and tas.stock_hold(_hd(12, 40))["close_at"] == ex.dtime(12, 57)
+   and tas._mins_to_close(_hd(12, 0)) == 60 and eng.resolve_dynamic_anchor(ex.nominal(_hd(12, 40)))["regime"] != "Same-Day Remaining Range"
+   and ex.ct(tas.REPORT_END, _hd(9, 0).date()) == ex.dtime(14, 0) and ex.ct(tas.REPORT_END, at(9, 0).date()) == tas.REPORT_END
+   and not ex.trading_day(_xm(9, 0).date()) and ex.trading_day(at(9, 0).date()), "")
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-23e" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-24a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1238,6 +1256,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 174
+TOTAL = 175
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

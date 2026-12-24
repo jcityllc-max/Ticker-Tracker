@@ -30,7 +30,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
-from datetime import datetime, time as dtime
+from datetime import date, datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
 import pyotp
@@ -65,10 +65,48 @@ def _now() -> datetime:
     return datetime.now(EST)
 
 
+# EXCHANGE CALENDAR (user, Dec 24 2026: "this system does not seem to know half session days like today").
+# NYSE holidays and 1:00 PM early closes per NYSE / ICE's published calendar (2026-2027). Dates beyond these years
+# are NOT known: they behave as normal days, so extend these sets each year.
+MARKET_HOLIDAYS = {
+    date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25), date(2026, 6, 19),
+    date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25),
+    date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26), date(2027, 5, 31), date(2027, 6, 18),
+    date(2027, 7, 5), date(2027, 9, 6), date(2027, 11, 25), date(2027, 12, 24),
+}
+EARLY_CLOSES = {date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)}   # close at 1:00 PM ET
+EARLY_CLOSE = dtime(13, 0)
+_EARLY_SHIFT = timedelta(hours=3)   # 16:00 -> 13:00
+
+
+def trading_day(d) -> bool:
+    return d.weekday() < 5 and d not in MARKET_HOLIDAYS
+
+
+def session_close(d) -> dtime:
+    return EARLY_CLOSE if d in EARLY_CLOSES else MARKET_CLOSE
+
+
+def ct(t: dtime, d) -> dtime:
+    """A time tied to the close (3:00 PM or later on a normal day), moved for an early-close day: 15:57 -> 12:57,
+    15:30 -> 12:30, 17:00 -> 14:00. Earlier times (9:33, 11:00, 12:00) are unchanged."""
+    if d in EARLY_CLOSES and t >= dtime(15, 0):
+        return (datetime.combine(d, t) - _EARLY_SHIFT).time()
+    return t
+
+
+def nominal(now: datetime) -> datetime:
+    """For the user's engines, which assume a 4:00 PM close: on an early-close day the last hour (12:00-13:00) is read
+    as 15:00-16:00, so their 'last 30 minutes' / 'minutes to the close' logic lines up with the real close."""
+    if now.date() in EARLY_CLOSES and now.time() >= dtime(12, 0):
+        return now + _EARLY_SHIFT
+    return now
+
+
 def market_open(now: datetime | None = None) -> bool:
-    """Regular session, Mon-Fri 9:30-16:00 ET. (Exchange holidays are not modelled.)"""
+    """Regular session 9:30 ET to the close (4:00 PM, 1:00 PM on early-close days), exchange holidays excluded."""
     now = now or _now()
-    return now.weekday() < 5 and MARKET_OPEN <= now.time() < MARKET_CLOSE
+    return trading_day(now.date()) and MARKET_OPEN <= now.time() < session_close(now.date())
 
 
 def _triggered(action: str, spot: float, trigger_price: float) -> bool:
@@ -740,7 +778,7 @@ def run_paper_session(commands_json_path: str = "signals/latest_commands.json",
             holding = [t for t in trades if t["state"] == "HOLDING"]
 
             if not market_open(now) and not holding:
-                if now.weekday() >= 5 or now.time() >= MARKET_CLOSE:
+                if not trading_day(now.date()) or now.time() >= session_close(now.date()):
                     for t in trades:
                         if t["state"] == "WATCHING":
                             t["state"] = "NO_ENTRY"
@@ -823,7 +861,7 @@ def _paper_hold(t: dict, now: datetime, qty: int, say) -> None:
         say(t["ticker"], "DATA", f"spot unavailable while holding: {e}")
         spot = None
     reason = _exit_reason(t["action"], spot, t["tp"], t["stop"], elapsed, t["max_hold"])
-    if not reason and now.time() >= PAPER_FORCE_EXIT:
+    if not reason and now.time() >= ct(PAPER_FORCE_EXIT, now.date()):
         reason = "MARKET_CLOSE"
     if not reason:
         return
@@ -937,7 +975,7 @@ def run_signal_paper_session(tickers: list[str], qty: int = 1, max_hold_seconds:
             now = _now()
             holding = [w["holding"] for w in watch.values() if w["holding"]]
             if not market_open(now) and not holding:
-                if now.weekday() >= 5 or now.time() >= MARKET_CLOSE:
+                if not trading_day(now.date()) or now.time() >= session_close(now.date()):
                     say("-", "CLOSED", "market closed; ending session")
                     break
                 if not waiting_announced:
