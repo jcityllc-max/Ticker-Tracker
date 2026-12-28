@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `45/45 passed`, `175/175 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `176/176 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -93,6 +93,10 @@ days and take several minutes; run them in the background. Add a test to the fak
   win; see `.env.example`). `--setup-phone` writes `NTFY_TOPIC` / `NTFY_REPLY_TOPIC` into `.env`. `.env`, `*.pickle` session files, and the generated
   `signals/latest_commands.json` are gitignored. Ask the user to enter secrets through a secure
   form or their own environment, never in chat.
+- NETWORK TIMEOUT (user, Dec 28 2026: report stopped at 09:35:01 and never updated): robin_stocks sends requests with
+  no timeout, so `ex._add_request_timeout` patches its SESSION at import: every Robinhood request gives up after
+  `REQUEST_TIMEOUT_S` 20 s (the loop logs DATA ... failed and retries). Every urlopen already has a timeout.
+  Auto-start prints / sends the time the task actually started ("Task started HH:MM:SS ET"; user: 9:25 alert came 9:37).
 - Keep `mcp<2`: the code imports `mcp.server.fastmcp.FastMCP`, which mcp 2.x renamed.
 
 ## Order-handling invariants (don't regress these)
@@ -251,7 +255,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   put/call and flow still start in session); (2) 9:30-9:35, before today's first candle closes, `step` calls
   `provisional_row`: the engine reads the candle still forming for DISPLAY ONLY (`row['provisional']`; a Buy / Reversal
   reading is stored in `prov_signal` and shown as Wait + "first candle forming · engine reads … · triggers lock from 9:35").
-  No locks, tracking, momentum, 3-Regime lock, range log, ACTION messages or entries from it, in any mode.
+  No locks, tracking, momentum, 3-Regime lock, range log, ACTION messages or entries from it, in any mode. If Robinhood has not
+  returned today's first candle yet (user, Dec 28 2026: rows still came late), the provisional candle is built from the
+  live quotes since 9:30 (`st['qcandle']`, token volume 1 so VWAP = typical price; `prov_src` 'quotes', page says
+  "(from quotes)"; volume box keeps waiting). The report prints once a day "OPEN first engine rows on the page at
+  HH:MM:SS: n/13 tickers (first candle from Robinhood x, from quotes y)" to diagnose any remaining delay.
   Put/Call block (user's format; `update_pcr` / `pcr_html`): under the DMX state, set 2pt apart
   (`.pcr`), one line: `puts/calls = ratio · last check <previous reading> · from open <change>` on
   today's volume of the fetched chain (nearest expiry, strikes within `CHAIN_STRIKE_PCT`, refreshed

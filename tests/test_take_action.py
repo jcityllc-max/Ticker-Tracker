@@ -1008,11 +1008,21 @@ ok("half day Dec 24: market open until 13:00 only, safety close / 0DTE / buy win
    and tas._mins_to_close(_hd(12, 0)) == 60 and eng.resolve_dynamic_anchor(ex.nominal(_hd(12, 40)))["regime"] != "Same-Day Remaining Range"
    and ex.ct(tas.REPORT_END, _hd(9, 0).date()) == ex.dtime(14, 0) and ex.ct(tas.REPORT_END, at(9, 0).date()) == tas.REPORT_END
    and not ex.trading_day(_xm(9, 0).date()) and ex.trading_day(at(9, 0).date()), "")
+# no forming candle from Robinhood yet at 9:30: provisional row from quotes (display only)
+_qs = tas.new_state(); _qsaid = []
+tas.step("NVDA", _qs, at(9, 30, 20), 120.5, _pb, {"prior_close": 120.0, "atr_5": 3.0}, [],
+         tas.ReportBroker(1, True, lambda *a, **k: _qsaid.append(a)), lambda *a, **k: _qsaid.append(a), forming=None)
+tas.step("NVDA", _qs, at(9, 30, 50), 121.0, _pb, {"prior_close": 120.0, "atr_5": 3.0}, [],
+         tas.ReportBroker(1, True, lambda *a, **k: _qsaid.append(a)), lambda *a, **k: _qsaid.append(a), forming=None)
+ok("9:30 without Robinhood's forming candle: row from quotes (open 120.5, high 121), display only",
+   _qs["row"] and _qs["row"].get("provisional") and _qs["prov_src"] == "quotes" and _qs["qcandle"]["open"] == 120.5
+   and _qs["qcandle"]["high"] == 121.0 and not _qsaid and not _qs["tracked"]
+   and "(from quotes)" in tar_.action_view(_qs, _qs["row"], at(9, 30, 50))[0], _qs.get("qcandle"))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-24a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-28a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1256,6 +1266,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 175
+TOTAL = 176
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

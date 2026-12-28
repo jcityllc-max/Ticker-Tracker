@@ -35,6 +35,32 @@ from zoneinfo import ZoneInfo
 
 import pyotp
 import robin_stocks.robinhood as rh
+
+# NETWORK TIMEOUT (user, Dec 28 2026: report page stopped at 09:35:01 and never updated): robin_stocks sends every
+# request without a timeout, so one stalled connection froze the whole loop. Every Robinhood request now gives up after
+# REQUEST_TIMEOUT_S; the caller's error handling logs it and the next poll retries.
+REQUEST_TIMEOUT_S = 20
+
+
+def _add_request_timeout(sess, seconds: float = REQUEST_TIMEOUT_S) -> None:
+    if getattr(sess, "_tt_timeout", False):
+        return
+    orig = sess.request
+
+    def request(method, url, *a, **kw):
+        if kw.get("timeout") is None:
+            kw["timeout"] = seconds
+        return orig(method, url, *a, **kw)
+
+    sess.request = request
+    sess._tt_timeout = True
+
+
+try:
+    from robin_stocks.robinhood import helper as _rh_helper
+    _add_request_timeout(_rh_helper.SESSION)
+except Exception:   # never block startup over this
+    pass
 from mcp.server.fastmcp import FastMCP  # requires mcp<2
 
 import ta_signals as ta
@@ -1245,6 +1271,8 @@ def main(argv: list[str] | None = None) -> int:
               f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
         if args.auto_start:
+            started = _now()   # when Windows actually started the task (user, Dec 28 2026: 9:25 task alert came 9:37)
+            print(f"Auto-start: task started {started:%a %b %d %H:%M:%S} ET", flush=True)
             # Unattended start (user's choice): the owner opts in by writing LIVE_AUTO_START=yes in
             # their own .env. Per-trade phone approval is unchanged; the phone is told the session
             # started, and if that message cannot be sent nothing starts.
@@ -1254,11 +1282,12 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 approver.notify("Live session auto-started",
                                 f"REAL money, account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
-                                f"{what}. Every buy waits for your Approve. Reply STOP to halt.", priority=4)
+                                f"{what}. Every buy waits for your Approve. Reply STOP to halt. Task started {started:%H:%M:%S} ET.",
+                                priority=4)
             except Exception as e:
                 print(f"Not started: could not reach your phone ({str(e)[:80]}).")
                 return 1
-            print("Auto-start: LIVE_AUTO_START=yes in .env; phone notified.")
+            print(f"Auto-start: LIVE_AUTO_START=yes in .env; phone notified {_now():%H:%M:%S} ET.", flush=True)
         elif not sys.stdin.isatty() or input("Type LIVE to start: ").strip() != "LIVE":
             print("Not started.")
             return 1

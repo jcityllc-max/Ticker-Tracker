@@ -416,6 +416,16 @@ ok("auto-start: with the opt-in it starts live without typing LIVE and tells the
 ok("auto-start: phone unreachable -> nothing starts; --auto-start is refused outside live take-action",
    rc2 == 1 and not ran2 and paper_refused)
 
-TOTAL = 45
+class _Sess:
+    def __init__(self): self.calls = []
+    def request(self, method, url, *a, **kw): self.calls.append(kw.get("timeout")); return "ok"
+_ss = _Sess(); ex._add_request_timeout(_ss); ex._add_request_timeout(_ss)
+_ss.request("GET", "u"); _ss.request("GET", "u", timeout=5)
+import robin_stocks.robinhood.helper as _rhh
+ok("every Robinhood request has a timeout (a stalled connection froze the report at 09:35, Dec 28 2026)",
+   _ss.calls == [ex.REQUEST_TIMEOUT_S, 5] and getattr(_rhh.SESSION, "_tt_timeout", False)
+   and "Task started" in fa1.sent[0][1], _ss.calls)
+
+TOTAL = 46
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

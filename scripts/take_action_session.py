@@ -159,6 +159,7 @@ MACRO_RELEASES = [
 ]
 CHAIN_STRIKE_PCT = 0.08     # strikes within +/-8% of spot feed the GEX calculation
 BAR_REFRESH_S = 20
+QUOTE_CANDLE_UNTIL = dtime(9, 45)   # first candle from live quotes only in the opening minutes (Robinhood lags ~1 min)
 MIN_BARS = 30
 EXIT_QUOTE_RETRIES = 5
 
@@ -1485,8 +1486,21 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         st["regime"] = anchor["regime"]
 
     today = [b for b in bars if b["t"].date() == now.date()]
-    if not today and now.time() >= ex.MARKET_OPEN and forming and forming["t"].date() == now.date():
-        provisional_row(sym, st, now, spot, bars, daily, chain, anchor, forming)
+    if not today and now.time() >= ex.MARKET_OPEN:
+        if forming and forming["t"].date() == now.date():
+            st["prov_src"] = "candle"
+            provisional_row(sym, st, now, spot, bars, daily, chain, anchor, forming)
+        elif len(bars) >= MIN_BARS and now.time() < QUOTE_CANDLE_UNTIL:
+            # Robinhood has not returned today's first candle yet (user, Dec 28 2026: rows still came late): build it
+            # from the live quotes seen since 9:30 (no volume), display only, until a real candle arrives.
+            qc = st.get("qcandle")
+            if not qc or qc["t"].date() != now.date():
+                qc = st["qcandle"] = {"t": datetime.combine(now.date(), ex.MARKET_OPEN, tzinfo=now.tzinfo),
+                                      "open": spot, "high": spot, "low": spot, "close": spot, "volume": 1.0}   # token volume: VWAP = typical price
+            qc.update(high=max(qc["high"], spot), low=min(qc["low"], spot), close=spot)
+            st["prov_src"] = "quotes"
+            provisional_row(sym, st, now, spot, bars, daily, chain, anchor, qc)
+            st["forming"] = None   # no real volume yet
         return
     vwap = ta.session_vwap(bars, now.date())
     if not today or vwap is None:
@@ -2478,6 +2492,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
             pre: dict[str, dict] = {}
             caught: set[str] = set()
             info_at: dict = {}
+            first_rows = False
             while True:
                 now = ex._now()
                 if now.date() != day or now.time() >= ex.ct(end, day):   # 14:00 on an early-close day
@@ -2557,6 +2572,14 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     if write_report_page(path, tickers, states, now, "report only (no trading)", pre, refresh_s=interval,
                                          positions=load_positions(os.path.join(os.path.dirname(path) or ".",
                                                                                POSITIONS_FILE), now)):
+                        if ex.market_open(now) and not first_rows:
+                            n = sum(1 for t in tickers if states[t].get("row"))
+                            if n:
+                                first_rows = True
+                                src = [states[t].get("prov_src") for t in tickers if states[t].get("row")]
+                                say("-", "OPEN", f"first engine rows on the page at {now:%H:%M:%S}: {n}/{len(tickers)} "
+                                    f"tickers (first candle from Robinhood {src.count('candle')}, from quotes "
+                                    f"{src.count('quotes')})")
                         if not said_at or now.timestamp() - said_at >= 300:   # console note at most every 5 min
                             said_at = now.timestamp()
                             say("-", "REPORT", f"updated {path} (every {interval:g} s)")
