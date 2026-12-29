@@ -1063,7 +1063,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29b" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29c" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1294,19 +1294,37 @@ ok("report: Put/Call ratio shown under the DMX state with its change from the op
    "Put/Call" in nw and "class='pcr'" in nw and ("open " in nw or "late start" in nw), nw[nw.find("Put/Call"):][:300])
 ok("report: section 4 options flow filled from the chain snapshots",
    "4. Options Flow" in nw and "put wall $" in nw and "last 16 min" in nw and "Net delta traded" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("4. Options Flow"):])[:900])
-ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 12 columns (Holding Period moved under the triggers)",
+ok("report: walls and Directional Skew share one column (skew under the walls); section 1 has 11 columns (Algorithmic Action hidden)",
    "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)" in nw
    and "class='gmap'" in nw
    and re.search(r"<td class='zones'>(?:(?!</td>).)*<div class='skewc'>", nw, re.S) is not None
-   and nw.split("<h2>2.")[0].count("<th>") == 12 and "Management Action (what to do now" in nw and "class='mgmt'" in nw and "class='vdot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
+   and nw.split("<h2>2.")[0].count("<th>") == 11 and "Management Action (what to do now" in nw and "class='mgmt'" in nw and "class='vdot " in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("skewc"):])[:200])
 ok("report: supply / demand walls column filled in a session from the hourly history",
    "Supply / Demand Walls (rejected 2+)" in nw and "rejected <b>" in nw and ("▲ Supply $" in nw or "▼ Demand $" in nw),
    re.sub(r"<[^>]+>", " ", nw[nw.find("class='zones'"):])[:300])
-ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-profit or what is missing)",
-   "class='r3'" in nw and "3-Regime:" in nw, re.sub(r"<[^>]+>", " ", nw[nw.find("class='r3'"):])[:200])
+ok("report: Algorithmic Action column hidden (user, Dec 29 2026); Time to Execute column in its place at the end",
+   "Algorithmic Action &amp; Gamma Regime" not in nw.split("<h2>2.")[0] and "class='r3'" not in nw.split("<h2>2.")[0]
+   and "Time to Execute (activated · window · hold)" in nw and "class='exe'" in nw and "Abandon: At" not in nw.split("<h2>2.")[0])
+_xs = tas.new_state()
+_xs["tracked"] = [{"side": "call", "price": 101.0, "climax": 103.0, "at": at(10, 42, 10), "candle": at(10, 40),
+                   "valid_at": at(10, 45), "status": "ACTIVE", "status_at": at(10, 42), "note": "", "best": 100.0}]
+_x1 = tar.execution_html(_xs, at(10, 51))
+_xs["tracked"][0]["status"] = "EXPIRED"
+_x2 = tar.execution_html(_xs, at(10, 51))
+_xs["r3lock"] = {"side": "put", "trigger": 99.0, "tp": 97.0, "at": at(12, 20), "status": "ACTIVE"}
+_xs["regime3"] = {"state": "ACTIVE PUT EXECUTION"}
+_x3 = tar.execution_html(_xs, at(12, 30))
+_xs["regime3"] = {"state": "Put Watch"}
+_x4 = tar.execution_html(_xs, at(12, 31))
+ok("Time to Execute: activated time, window extended while the setup is intact (one candle from the last confirmation), "
+   "time left, buys paused note, hold from the last confirmation; gone when the factors melt",
+   "activated <b>10:42</b>" in _x1 and "Execute until <b>10:55</b> (4:00 left)" in _x1 and "extended 10:50" in _x1
+   and "opt 15m → 11:05 (14:00 left)" in _x1 and "stk 6m → 10:56" in _x1 and "no active trigger" in _x2
+   and "3-Regime PUT" in _x3 and "buys paused now: opt" in _x3 and "opt TP+2m" in _x3 and "no active trigger" in _x4,
+   (_x1, _x3))
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 179
+TOTAL = 180
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

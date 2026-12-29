@@ -874,11 +874,63 @@ def _status(st: dict, now: datetime) -> str:
     return " | ".join(bits)
 
 
+# TIME TO EXECUTE (user, Dec 29 2026; replaces the engine's fixed Execute / Abandon text; DISPLAY ONLY, trading
+# decides on its own): for each activated trigger (valid Take Action lock, or 3-Regime ACTIVE on its locked side) the
+# time it activated, the execution window (one 5-min candle from the last confirmation, extended at every candle close
+# that finds the setup still intact), whether buys are paused now, and the holding period from the last confirmation
+# with time left. Gone as soon as the trigger's factors melt (lock ended / 3-Regime no longer ACTIVE on that side).
+EXEC_WINDOW_S = 300
+
+
+def _left(until: datetime, now: datetime) -> str:
+    s = int((until - now).total_seconds())
+    return f"{s // 60}:{s % 60:02d} left" if s > 0 else "re-checking at the candle close"
+
+
+def execution_html(st: dict, now: datetime) -> str:
+    import take_action_session as tas   # lazy: the session module imports this one
+    items = []
+    for t in _live_locks(st):
+        conf = t["at"]
+        if t.get("valid_at"):   # last completed candle that re-checked the setup (candle start + 5 min = its close)
+            conf = max(conf, t["valid_at"] + timedelta(seconds=EXEC_WINDOW_S))
+        items.append(("Take Action", t["side"], t["at"], conf, t["status"] == "CROSSED", False))
+    lk, r = st.get("r3lock"), st.get("regime3") or {}
+    if lk and lk["status"] == "ACTIVE" and str(r.get("state", "")).startswith(f"ACTIVE {lk['side'].upper()}"):
+        items.append(("3-Regime", lk["side"], lk["at"], now, False, True))   # re-read every poll: intact now
+    if not items:
+        return "<span class='muted'>no active trigger</span>"
+    out = []
+    for name, side, at, conf, crossed, r3 in items:
+        icon = "🟢" if side == "call" else "🔴"
+        until = conf + timedelta(seconds=EXEC_WINDOW_S)
+        lines = [f"{icon} <b>{_e(name)} {side.upper()}</b> activated <b>{at:%H:%M}</b>"
+                 + (" · trigger crossed" if crossed else "")]
+        lines.append(f"Execute until <b>{until:%H:%M}</b> ({_left(until, now)})"
+                     + (f"<br><small>extended {conf:%H:%M}: setup still intact</small>" if conf > at else ""))
+        paused = [k for k, stock in (("opt", False), ("stk", True)) if tas.window_block(now, stock)]
+        if paused:
+            lines.append(f"<small>buys paused now: {' · '.join(paused)} (outside buy window)</small>")
+        opt = tas.r3_max_hold(conf) if r3 else tas.max_hold_seconds(conf)
+        h = tas.stock_hold(conf)
+        hold = ([f"opt {opt // 60}m → {conf + timedelta(seconds=opt):%H:%M} ({_left(conf + timedelta(seconds=opt), now)})"]
+                if opt else ["opt TP+2m"])
+        if h["close_at"]:
+            hold.append(f"stk to {h['close_at']:%H:%M}")
+        else:
+            end = conf + timedelta(seconds=h["max_hold"])
+            hold.append(f"stk {h['max_hold'] // 60}m → {end:%H:%M} ({_left(end, now)})")
+        lines.append(f"<small>Hold: {' · '.join(hold)}; extends while the setup holds</small>")
+        out.append("<div class='exi'>" + "<br>".join(lines) + "</div>")
+    return "".join(out)
+
+
 def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Prior Close (last 5 days, newest first)", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)",
-            "Macro / Corporate Driver", "Algorithmic Action &amp; Gamma Regime",
-            "Setup / Lock &amp; Parabolic Climax (tracking)", "Management Action (what to do now · your open position)", "Time Expectation (Execute / Abandon)")
+            "Macro / Corporate Driver",   # Algorithmic Action column hidden (user, Dec 29 2026)
+            "Setup / Lock &amp; Parabolic Climax (tracking)", "Management Action (what to do now · your open position)",
+            "Time to Execute (activated · window · hold)")
     out = ["<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"]
     for sym in tickers:
         st = states.get(sym) or {}
@@ -890,7 +942,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
                        f"{spot_extras(st, None, spot, now)}</td>"
                        f"<td colspan='4'><span class='muted'>{_e(p.get('note', 'waiting for session bars (engine starts after the 9:30 open)'))}</span>"
                        f"{last_pin_html(st, spot, now)}</td>"
-                       f"<td class='news'>{driver_cell(st, now)}</td><td colspan='4'></td></tr>")
+                       f"<td class='news'>{driver_cell(st, now)}</td><td colspan='3'></td></tr>")
             continue
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         status = _status(st, now)
@@ -912,11 +964,9 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
-            f"<td>{action}<br><small>{_e(g['gamma_state'])} · zero γ {_money(g['zero_gamma_level'])} "
-            f"({g['distance_pct']:+.2f}%)</small>{regime_html(st)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
             f"<td class='mgmt'>{management_html(st, row, holds)}</td>"
-            f"<td>{_e(a['execute_window'])}<br><small>Abandon: {_e(a['abandon_rule'])}</small></td></tr>")
+            f"<td class='exe'>{execution_html(st, now)}</td></tr>")
     out.append("</table>")
     return "\n".join(out)
 
@@ -1037,6 +1087,7 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.exi+.exi{margin-top:6px;padding-top:6px;border-top:1px dashed #c8ced8}
 .err{margin:6px 0;padding:6px 10px;border:2px solid #d33;background:#fff3f3;color:#a00;font-weight:600}
 tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-child,li.put{border-left:4px solid #d64545}
 tr.exit td:first-child,li.exit{border-left:4px solid #e08a00}
@@ -1202,7 +1253,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-29b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-29c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
