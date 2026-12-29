@@ -148,7 +148,7 @@ def resolve_dynamic_anchor(now_est: Optional[datetime] = None) -> Dict:
         time_scale = round(0.68 - (0.40 * progress), 2)
         return {
             "regime": "Same-Day Remaining Range",
-            "window_label": "11:00 AM → 4:00 PM Close",
+            "window_label": "11:00 AM → 3:30 PM",   # LABEL FIX (user, Dec 29 2026): window is 11:00-3:30, was "→ 4:00 PM Close"
             "execute_window": "Now – 3:45 PM (Same-Day Window)",
             "abandon_rule": "At 3:55 PM Close Flip",
             "time_scale": time_scale,

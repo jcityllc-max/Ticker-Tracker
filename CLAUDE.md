@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `178/178 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `179/179 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -126,6 +126,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   (12:30 / 12:45) and the user's engines (`resolve_dynamic_anchor`, `regime_engine.evaluate` get `nominal`) line up with
   the 13:00 close; `ex.ct` moves close-tied constants for display / loop ends (report ends 14:00). Sessions and the report
   do nothing on holidays. The morning (9:30-12:00) is unchanged.
+  ANCHOR (user, Dec 29 2026): the Same-Day Remaining Range is valid 11:00-15:30 (label "11:00 AM → 3:30 PM"; the engine's
+  label used to say "→ 4:00 PM Close") and 11:00-12:30 on a half day; always get it via `report.anchor_now(now)`
+  (engine on `ex.nominal` time, half-day labels rewritten to real times: 12:30 / 12:45 / 12:55 / 1:00 PM).
 - Trigger and exit rules live in `_triggered` / `_exit_reason` and are shared by live and paper
   mode. Change them there, never in one mode only.
 - Paper mode (`run_paper_session` and `_paper_*`) must never call an `rh.orders` function; the

@@ -1049,11 +1049,21 @@ ok("one ticker's bad data: rest of the page still written with a warning naming 
    _gerr[:1])
 ok("whole-page failure writes an error page with the time and the error, and logs the traceback",
    "could not be built at 09:37:00 AM ET" in _fp and "page boom" in _fp and "ValueError: page boom" in _fl, _fp[:200])
+_an = lambda d, h, m: tar_.anchor_now(datetime(2026, 12, d, h, m, tzinfo=ex.EST))
+ok("same-day remaining range: 11:00-15:30 on a full day (label 11:00 AM -> 3:30 PM), 11:00-12:30 on the Dec 24 half day "
+   "(labels in real times)",
+   _an(29, 10, 59)["regime"] == "24-Hour Anchor Window" and _an(29, 11, 0)["regime"] == "Same-Day Remaining Range"
+   and _an(29, 15, 29)["regime"] == "Same-Day Remaining Range" and _an(29, 15, 30)["regime"] == "24-Hour Anchor Window"
+   and _an(29, 12, 0)["window_label"] == "11:00 AM → 3:30 PM"
+   and _an(24, 12, 29)["regime"] == "Same-Day Remaining Range" and _an(24, 12, 30)["regime"] == "24-Hour Anchor Window"
+   and _an(24, 11, 30)["window_label"] == "11:00 AM → 12:30 PM" and _an(24, 12, 40)["window_label"] == "12:30 PM → 11:00 AM EST"
+   and "12:45 PM" in _an(24, 11, 30)["execute_window"] and "12:55 PM" in _an(24, 11, 30)["abandon_rule"],
+   (_an(29, 12, 0), _an(24, 11, 30)))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29b" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1297,6 +1307,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 178
+TOTAL = 179
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

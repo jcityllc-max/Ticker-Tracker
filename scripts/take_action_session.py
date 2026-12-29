@@ -1476,7 +1476,7 @@ def provisional_row(sym: str, st: dict, now: datetime, spot: float, bars: list[d
 
 def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily: dict,
          chain: list[dict], broker, say, forming: dict | None = None, momentum: bool | None = None) -> None:
-    anchor = eng.resolve_dynamic_anchor(ex.nominal(now))
+    anchor = report.anchor_now(now)
     if st["regime"] != anchor["regime"]:
         if st["regime"] is not None:
             # user's rule: a lock ends only on a technical reversal, at its climax, or when it fires;
@@ -2431,7 +2431,7 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                                 now, getattr(broker, "stop_loss_pct", STOP_LOSS_PCT))
             if now.timestamp() - last_table >= table_every_s:
                 last_table = now.timestamp()
-                say("-", "REPORT", f"anchor: {eng.resolve_dynamic_anchor(now)['regime']}")
+                say("-", "REPORT", f"anchor: {report.anchor_now(now)['regime']}")
                 for sym in tickers:
                     out("    " + table_line(sym, states[sym], now))
                 if report_path:

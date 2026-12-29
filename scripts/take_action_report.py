@@ -1167,13 +1167,30 @@ def error_page(now: datetime, err: str, refresh_s: int = 30) -> str:
             f"<p>Full details: logs/report_errors.txt</p></body></html>")
 
 
+_HALF_DAY_TEXT = (("3:30 PM", "12:30 PM"), ("3:45 PM", "12:45 PM"), ("3:55 PM", "12:55 PM"), ("4:00 PM", "1:00 PM"))
+
+
+def anchor_now(now: datetime) -> dict:
+    """The engine's anchor (Same-Day Remaining Range 11:00-3:30 PM, else the 24-hour window) for this moment. On an
+    early-close day (1:00 PM) the engine reads `ex.nominal` time, so the remaining range runs 11:00 AM-12:30 PM, and
+    its labels are rewritten to the real times (user, Dec 29 2026)."""
+    a = dict(eng.resolve_dynamic_anchor(ex.nominal(now)))
+    if now.date() in ex.EARLY_CLOSES:
+        for k, v in a.items():
+            if isinstance(v, str):
+                for full, half in _HALF_DAY_TEXT:
+                    v = v.replace(full, half)
+                a[k] = v
+    return a
+
+
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
                 hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None,
                 trackers: list[dict] | None = None) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
     RENDER_ERRORS.clear()
-    anchor = eng.resolve_dynamic_anchor(ex.nominal(now))
+    anchor = anchor_now(now)
     hold_text = hold_text or "options: by entry time 15 min (before 12:00) / 5 min / 2 min (after 15:30)"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -1185,7 +1202,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-29a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-29b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
