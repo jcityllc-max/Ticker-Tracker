@@ -17,6 +17,7 @@ import html
 import json
 import os
 import re
+import traceback
 from datetime import datetime, timedelta, time as dtime
 
 import robinhood_executor as ex
@@ -1036,6 +1037,7 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.err{margin:6px 0;padding:6px 10px;border:2px solid #d33;background:#fff3f3;color:#a00;font-weight:600}
 tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-child,li.put{border-left:4px solid #d64545}
 tr.exit td:first-child,li.exit{border-left:4px solid #e08a00}
 li{background:#fff;margin:4px 0;padding:6px 8px;list-style:none} ul{padding:0}
@@ -1125,11 +1127,52 @@ def _every(sec) -> str:
     return f"{sec // 60} min" if sec >= 60 and sec % 60 == 0 else f"{sec} s"
 
 
+# PAGE NEVER FREEZES (user, Dec 28-29 2026: page stopped updating at 9:34-9:35 two days running): one ticker's bad
+# value used to break the whole page, and the old page stayed up. Each part is now built per ticker on failure: the
+# tickers that fail are left out with a visible warning, the rest keep updating, and the full error is kept in
+# RENDER_ERRORS for the session to write to logs/report_errors.txt.
+RENDER_ERRORS: list[str] = []
+
+
+def _guard(name: str, fn, tickers, *a, empty=""):
+    try:
+        return fn(tickers, *a)
+    except Exception as e:
+        tb = traceback.format_exc()
+        good, bad = [], []
+        for t in tickers:
+            try:
+                fn([t], *a)
+                good.append(t)
+            except Exception:
+                bad.append(t)
+        RENDER_ERRORS.append(f"{name} [{', '.join(bad) or 'all tickers'}]\n{tb}")
+        try:
+            out = fn(good, *a) if good else empty
+        except Exception:
+            out = empty
+        if isinstance(empty, str):
+            out += (f"<div class='err'>⚠ {_e(name)}: {_e(', '.join(bad) or 'this part')} could not be shown "
+                    f"({_e(type(e).__name__)}: {_e(str(e)[:160])}). The rest keeps updating; details in "
+                    f"logs/report_errors.txt.</div>")
+        return out
+
+
+def error_page(now: datetime, err: str, refresh_s: int = 30) -> str:
+    """Written when the page cannot be built at all, so an old page never sits there looking current."""
+    return (f"<!DOCTYPE html><html><head><meta charset='utf-8'><meta http-equiv='refresh' content='{int(refresh_s)}'>"
+            f"<title>Report error {now:%H:%M}</title></head><body style='font-family:sans-serif;padding:20px'>"
+            f"<h2>Report page could not be built at {now:%I:%M:%S %p} ET</h2><p>The report is still running and retries "
+            f"every {int(refresh_s)} s. Error:</p><pre style='white-space:pre-wrap'>{_e(err[-3000:])}</pre>"
+            f"<p>Full details: logs/report_errors.txt</p></body></html>")
+
+
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
                 hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None,
                 trackers: list[dict] | None = None) -> str:
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
+    RENDER_ERRORS.clear()
     anchor = eng.resolve_dynamic_anchor(ex.nominal(now))
     hold_text = hold_text or "options: by entry time 15 min (before 12:00) / 5 min / 2 min (after 15:30)"
     return f"""<!DOCTYPE html>
@@ -1137,20 +1180,20 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <meta http-equiv="refresh" content="{_refresh_in(now, refresh_s)}">
 <title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style>
 <script>try{{document.documentElement.className='t-'+(localStorage.getItem('ta_theme')||'light')}}catch(e){{}}</script></head><body>
-<script type="application/json" id="alerts">{json.dumps(alerts(tickers, states, now)).replace("</", "<\\/")}</script>
+<script type="application/json" id="alerts">{json.dumps(_guard('alerts', alerts, tickers, states, now, empty=[])).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-<div class="hdr" id="hdr">{THEME_SWITCH}{dots_html(tickers, states, trackers, pre)}</div>
+<div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-28a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-29a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
-{_section1(tickers, states, pre, now, hold_text, holds)}
+{_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
-{_section2(tickers, states, now, hold_text, holds)}
+{_guard('Section 2', _section2, tickers, states, now, hold_text, holds)}
 <h2>3. Active Trigger Execution &amp; Parabolic Exit Summary</h2>
-{_section3(tickers, states, now, hold_text)}
+{_guard('Section 3', _section3, tickers, states, now, hold_text)}
 <h2>4. Options Flow: how contracts are shifting</h2>
-{_flow(tickers, states)}
+{_guard('Options flow', _flow, tickers, states)}
 <p class='note' style='margin-top:4px'>From Robinhood option-chain snapshots every 2 min (nearest expiry, strikes within 8%
 of spot). Volume is the day's running total, so the difference between snapshots is what traded in between. Robinhood
 does not say whether a trade was a buy or a sell: "net delta traded" is the share-equivalent direction IF the
@@ -1158,7 +1201,7 @@ contracts were bought. vol/OI above 1 = mostly new positions opened today. Walls
 volume above (calls) / below (puts) spot. Flow lean needs the last-15-min put/call ratio, premium and net delta to
 agree. Information only: never used for signals.</p>
 <h2>Valid trigger locks now (trigger lock → Parabolic Climax)</h2>
-{_tracking(tickers, states)}
+{_guard('Trigger locks', _tracking, tickers, states)}
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,
 DMX ±50, ADX expanding), or on 1-minute momentum (paper / report: D+ over D- for calls, D- over D+ for puts, held 3
 straight minutes with the gap widening faster each minute, puts 1.5x as fast; ADX 25+ and rising; DMX ±35+ and

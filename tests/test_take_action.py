@@ -1018,11 +1018,42 @@ ok("9:30 without Robinhood's forming candle: row from quotes (open 120.5, high 1
    _qs["row"] and _qs["row"].get("provisional") and _qs["prov_src"] == "quotes" and _qs["qcandle"]["open"] == 120.5
    and _qs["qcandle"]["high"] == 121.0 and not _qsaid and not _qs["tracked"]
    and "(from quotes)" in tar_.action_view(_qs, _qs["row"], at(9, 30, 50))[0], _qs.get("qcandle"))
+# PAGE NEVER FREEZES (user, Dec 29 2026: page stopped at 9:34): a bad value in one ticker leaves the rest on the page
+_gs = {"AAA": tas.new_state(), "BBB": tas.new_state()}
+_gs["BBB"]["pcr"] = {"day": at(9, 36).date(), "now": {"ratio": None, "pv": 1, "cv": 0}, "open": None, "hist": []}
+_gst = {"AAA": {"spot": 10.0, "prior_close": 9.0}, "BBB": {"spot": 20.0, "prior_close": 19.0}}
+_good = tar_.render_html(["AAA"], {"AAA": _gs["AAA"]}, at(9, 36), pre=_gst)
+for _x in ("AAA", "BBB"):
+    _gs[_x]["row"] = None
+_orig_status = tar_.trailing_html
+tar_.trailing_html = lambda st: (_ for _ in ()).throw(TypeError("boom")) if st is _gs["BBB"] else _orig_status(st)
+try:
+    _gp = tar_.render_html(["AAA", "BBB"], _gs, at(9, 36), pre=_gst)
+    _gerr = list(tar_.RENDER_ERRORS)
+finally:
+    tar_.trailing_html = _orig_status
+_ed = tempfile.mkdtemp()
+_orig_render = tar_.render_html
+tar_.render_html = lambda *a, **k: (_ for _ in ()).throw(ValueError("page boom"))
+try:
+    tas.write_report_page(os.path.join(_ed, "report.html"), ["AAA"], {"AAA": _gs["AAA"]}, at(9, 37), "report only",
+                          pre=_gst, positions={})
+finally:
+    tar_.render_html = _orig_render
+_fp = open(os.path.join(_ed, "report.html"), encoding="utf-8").read()
+_fl = open(os.path.join(_ed, "report_errors.txt"), encoding="utf-8").read()
+ok("one ticker's bad data: rest of the page still written with a warning naming it; whole-page failure -> error page "
+   "+ logs/report_errors.txt (never a frozen old page)",
+   bool(_gerr) and "[BBB]" in _gerr[0] and "TypeError: boom" in _gerr[0] and "Section 1: BBB could not be shown" in _gp
+   and "$10.00" in _gp,
+   _gerr[:1])
+ok("whole-page failure writes an error page with the time and the error, and logs the traceback",
+   "could not be built at 09:37:00 AM ET" in _fp and "page boom" in _fp and "ValueError: page boom" in _fl, _fp[:200])
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-28a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1266,6 +1297,6 @@ ok("report: 3-Regime line under the Algorithmic Action (state, trigger, take-pro
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 176
+TOTAL = 178
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

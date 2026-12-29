@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `176/176 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `178/178 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -97,6 +97,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   no timeout, so `ex._add_request_timeout` patches its SESSION at import: every Robinhood request gives up after
   `REQUEST_TIMEOUT_S` 20 s (the loop logs DATA ... failed and retries). Every urlopen already has a timeout.
   Auto-start prints / sends the time the task actually started ("Task started HH:MM:SS ET"; user: 9:25 alert came 9:37).
+- PAGE NEVER FREEZES (user, Dec 28-29 2026: report page stopped updating at 9:34-9:35 two days running; cause not
+  reproduced offline): `write_report_page` used to swallow any render error and leave the old page up. Now
+  `report._guard` builds each page part (header dots, alerts, sections 1-3, flow, locks); on failure it rebuilds it
+  ticker by ticker, leaves the failing tickers out with a red `.err` warning naming them + the error, and collects the
+  traceback in `report.RENDER_ERRORS`; the session writes them to `logs/report_errors.txt` + console ("REPORT ERROR",
+  same error at most every 10 min, `_report_error`). If the page can't be built at all, `report.error_page` (time +
+  error, auto refresh) replaces it. save_flow / save_pins / trackers can no longer block the page write.
 - Keep `mcp<2`: the code imports `mcp.server.fastmcp.FastMCP`, which mcp 2.x renamed.
 
 ## Order-handling invariants (don't regress these)

@@ -44,6 +44,7 @@ import json
 import os
 import re
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, time as dtime, timezone
 
@@ -1804,17 +1805,46 @@ def write_report_page(path: str, tickers: list[str], states: dict, now: datetime
     except Exception:
         pass
     try:
+        trackers = fetch_trackers(now)
+    except Exception:
+        trackers = None
+    for keep in (lambda: save_flow(states, now, "report" if mode.startswith("report") else "session"),
+                 lambda: save_pins(states, now)):
         try:
-            trackers = fetch_trackers(now)
-        except Exception:
-            trackers = None
-        save_flow(states, now, "report" if mode.startswith("report") else "session")
-        save_pins(states, now)
-        return report.write_report(path, report.render_html(tickers, states, now, mode, pre, text, int(refresh_s),
-                                                            holds=holds, trackers=trackers))
+            keep()
+        except Exception as e:
+            _report_error(path, now, f"saving flow / pins failed: {e}\n{traceback.format_exc()}")
+    try:
+        page = report.render_html(tickers, states, now, mode, pre, text, int(refresh_s), holds=holds, trackers=trackers)
+        for err in report.RENDER_ERRORS:
+            _report_error(path, now, err)
+    except Exception as e:
+        tb = traceback.format_exc()
+        _report_error(path, now, f"page could not be built: {e}\n{tb}")
+        page = report.error_page(now, tb, refresh_s)
+    try:
+        return report.write_report(path, page)
     except Exception as e:
         ex._log(f"report not written: {e}")
         return ""
+
+
+_ERR_SEEN: dict = {}
+
+
+def _report_error(path: str, now: datetime, err: str) -> None:
+    """Console line + logs/report_errors.txt with the full traceback; the same error is written once per
+    10 minutes so the file stays readable. Never raises."""
+    try:
+        key = err.splitlines()[0] + (err.strip().splitlines()[-1] if err.strip() else "")
+        if now.timestamp() - _ERR_SEEN.get(key, 0.0) < 600:
+            return
+        _ERR_SEEN[key] = now.timestamp()
+        ex._log(f"REPORT ERROR {now:%H:%M:%S}: {err.strip().splitlines()[0]} | {err.strip().splitlines()[-1]}")
+        with open(os.path.join(os.path.dirname(os.path.abspath(path)), "report_errors.txt"), "a", encoding="utf-8") as f:
+            f.write(f"===== {now:%Y-%m-%d %H:%M:%S} ET\n{err.rstrip()}\n")
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------- brokers
