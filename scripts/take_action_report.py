@@ -242,6 +242,10 @@ def management_html(st: dict, row: dict, holds: dict | None) -> str:
         ins = (f"{'🟢' if side == 'call' else '🔴'} <b>BUY {side.upper()} {'&gt;' if side == 'call' else '&lt;'} "
                f"{_money(trig)}</b> <small>(Take Action)</small><br>Climax <b>{_money(climax)}</b>"
                + (f" · hold {_e(holds['ta'])}" if holds.get("ta") else ""))
+    elif reversal_now(st, row, _row_now(st, row)):
+        rv = reversal_now(st, row, _row_now(st, row))
+        ins = (f"🔄 <b>REVERSAL {rv['frm'][0]} → {rv['to'][0]}</b> <small>({rv['at']:%H:%M})</small><br>"
+               f"no buy until a {rv['to'].lower()} trigger locks")
     elif _live_locks(st):
         t = _live_locks(st)[-1]
         up = t["side"] == "call"
@@ -257,8 +261,48 @@ def management_html(st: dict, row: dict, holds: dict | None) -> str:
     return ins
 
 
-MGMT_LABEL = {"tp": "TP reached", "buy_call": "BUY CALL", "buy_put": "BUY PUT", "ready_call": "READY CALL",
-              "ready_put": "READY PUT", "watch": "WATCH", "wait": "WAIT"}
+MGMT_LABEL = {"tp": "TP reached", "buy_call": "BUY CALL", "buy_put": "BUY PUT", "rev_pc": "REVERSAL P→C",
+              "rev_cp": "REVERSAL C→P", "ready_call": "READY CALL", "ready_put": "READY PUT", "watch": "WATCH",
+              "wait": "WAIT"}
+
+
+def reversal_now(st: dict, row: dict | None, now: datetime) -> dict | None:
+    """REVERSAL SETUP (user, Dec 30 2026: "Reversal P to C or C to P" on the page and the header dots): the engine's own
+    Reversal reading now, or a lock invalidated by a reversal candle (close back across VWAP, DMX past ∓35) within
+    REVERSAL_SHOW_S. Returns {frm, to, at, kind} ('rev_pc' Put→Call, 'rev_cp' Call→Put) or None. Display only."""
+    sig = (row or {}).get("signal_code")
+    if sig in ("REVERSAL_CALL", "REVERSAL_PUT") and not (row or {}).get("provisional"):
+        frm, to = ("Put", "Call") if sig == "REVERSAL_CALL" else ("Call", "Put")
+        seen = st.get("rev_seen")
+        if not seen or seen["to"] != to or seen["at"].date() != now.date() \
+                or (now - seen["last"]).total_seconds() > REVERSAL_SHOW_S:
+            seen = st["rev_seen"] = {"to": to, "at": now, "last": now}
+        seen["last"] = now
+        return {"frm": frm, "to": to, "at": seen["at"], "kind": "rev_pc" if to == "Call" else "rev_cp", "how": "engine"}
+    tracked = st.get("tracked") or []
+    last = tracked[-1] if tracked else None
+    if (last and last["status"] == "INVALIDATED" and last.get("status_at")
+            and 0 <= (now - last["status_at"]).total_seconds() < REVERSAL_SHOW_S):
+        frm = last["side"].capitalize()
+        to = "Put" if frm == "Call" else "Call"
+        return {"frm": frm, "to": to, "at": last["status_at"], "kind": "rev_pc" if to == "Call" else "rev_cp",
+                "how": "lock invalidated"}
+    return None
+
+
+def reversal_html(rv: dict | None) -> str:
+    if not rv:
+        return ""
+    return (f"<div class='rev rev-{rv['kind']}'>🔄 <b>Reversal {rv['frm'][0]} → {rv['to'][0]}</b> "
+            f"({rv['frm']} to {rv['to']}) {rv['at']:%H:%M}<br><small>{rv['to'].lower()} direction not validated yet: "
+            f"no buy until a {rv['to'].lower()} trigger locks</small></div>")
+
+
+_PAGE_NOW: dict = {"now": None}   # the page's clock, set by render_html (mgmt_kind has no `now` argument)
+
+
+def _row_now(st: dict, row: dict | None) -> datetime:
+    return _PAGE_NOW["now"] or datetime.now(ex.EST)
 
 
 def mgmt_kind(st: dict, row: dict | None) -> str:
@@ -272,6 +316,9 @@ def mgmt_kind(st: dict, row: dict | None) -> str:
         return f"buy_{lk['side']}"
     if sig in ("BUY_CALL", "BUY_PUT"):
         return "buy_call" if sig == "BUY_CALL" else "buy_put"
+    rv = reversal_now(st, row, _row_now(st, row))
+    if rv:
+        return rv["kind"]
     if _live_locks(st):
         return f"ready_{_live_locks(st)[-1]['side']}"
     if str(r.get("state", "")).endswith("Watch"):
@@ -367,6 +414,11 @@ def alerts(tickers, states, now: datetime) -> list[dict]:
             if t["status"] == "CROSSED" and recent(t.get("status_at")):
                 out.append({"id": f"{sym}-{t['side']}-crossed-{t['status_at'].isoformat()}", "kind": f"{t['side']}-locked",
                             "text": f"⚡ {sym}: {t['side'].upper()} trigger ACTIVATED (crossed {_money(t['price'])}) · climax {_money(t['climax'])}"})
+        rv = reversal_now(st, st.get("row"), now)
+        if rv and recent(rv["at"]):
+            out.append({"id": f"{sym}-rev-{rv['kind']}-{rv['at'].isoformat()}", "kind": f"{rv['to'].lower()}-forming",
+                        "text": f"🔄 {sym}: REVERSAL {rv['frm'][0]} → {rv['to'][0]} ({rv['frm']} to {rv['to']}) · "
+                                f"{rv['to'].lower()} not validated yet"})
         lk = st.get("r3lock")
         if lk and lk["status"] == "ACTIVE" and recent(lk.get("at")):
             sign = "&gt;" if lk["side"] == "call" else "&lt;"
@@ -637,7 +689,7 @@ def flow_cells(st: dict) -> list[str]:
     """One row of the options-flow table (section 4)."""
     fs = oflow.summary(st, None)
     if fs is None:
-        return ["<span class='muted'>waiting for the first option-chain snapshot</span>"] + [""] * 6
+        return ["<span class='muted'>waiting for the first option-chain snapshot</span>"] + [""] * 5
     w, so, op, td = fs["window"], fs["since_open"], fs["open"], fs["today"]
     late = " (started late)" if op and op.get("late") else ""
     pc = [f"today <b>{td['pcr']:.2f}</b> <small>(puts {_k(td['pv'])} / calls {_k(td['cv'])})</small>"
@@ -676,7 +728,7 @@ def flow_cells(st: dict) -> list[str]:
         iv = f"calls {civ * 100:.1f}% / puts {piv * 100:.1f}%"
         if ocv is not None:
             iv += f"<br><small>since open: calls {(civ - ocv) * 100:+.1f} / puts {(piv - opv) * 100:+.1f} pts</small>"
-    return ["<br>".join(pc), prem, dl, hot, walls, iv, f"<b>{_e(fs['lean'])}</b><br><small>as of {fs['t']:%H:%M}</small>"]
+    return ["<br>".join(pc), prem, dl, hot, walls, iv]
 
 
 def _flow_spot(st: dict) -> str:
@@ -689,10 +741,39 @@ def _flow_spot(st: dict) -> str:
     return f"<br><span class='fspot'>{_money(spot)}</span>{chg}"
 
 
-def _flow(tickers, states) -> str:
+def setup_brief(st: dict, now: datetime) -> str:
+    """Section 4's last column (user, Dec 30 2026; replaced Flow lean): the ticker's setup now - reversal, valid
+    locks, setup forming, 3-Regime ACTIVE / Watch, else no setup."""
+    row = st.get("row")
+    if not row:
+        return "<span class='muted'>waiting for session bars</span>"
+    out = []
+    rv = reversal_now(st, row, now)
+    if rv:
+        out.append(reversal_html(rv))
+    for t in _live_locks(st):
+        up = t["side"] == "call"
+        out.append(f"🔒 <b class='{t['side']}t'>{t['side'].upper()} locked {'&gt;' if up else '&lt;'} {_money(t['price'])}</b> "
+                   f"{t['at']:%H:%M}<br><small>climax {_money(t['climax'])}"
+                   + (" · trigger crossed" if t["status"] == "CROSSED" else "") + "</small>")
+    for side in ("call", "put"):
+        if st.get(f"{side}_since") and not st.get(f"{side}_lock"):
+            out.append(f"⚠️ <b>{side.capitalize()} setup forming</b><br><small>locks if the {_next_close(now):%H:%M} candle "
+                       f"closes with it</small>")
+    lk, r = st.get("r3lock"), st.get("regime3") or {}
+    if lk and lk["status"] == "ACTIVE":
+        out.append(f"⚡ <b>3-Regime {lk['side'].upper()} ACTIVE</b> {lk['at']:%H:%M}<br><small>TP {_money(lk['tp'])}</small>")
+    elif str(r.get("state", "")).endswith("Watch"):
+        out.append(f"🟡 3-Regime {_e(r['state'])}")
+    return "<br>".join(out) if out else _no_setup(row)
+
+
+def _flow(tickers, states, now: datetime | None = None) -> str:
+    now = now or _row_now({}, None)
     head = ("Ticker", "Put / Call volume", "Premium traded", "Net delta traded (if bought)",
-            "Where contracts are piling in (last 15 min)", "Call wall / Put wall", "At-the-money IV", "Flow lean")
-    rows = [f"<tr><td><b>{_e(sym)}</b>{_flow_spot(states[sym])}</td>" + "".join(f"<td>{c}</td>" for c in flow_cells(states[sym])) + "</tr>"
+            "Where contracts are piling in (last 15 min)", "Call wall / Put wall", "At-the-money IV", "Setup now")
+    rows = [f"<tr><td><b>{_e(sym)}</b>{_flow_spot(states[sym])}</td>" + "".join(f"<td>{c}</td>" for c in flow_cells(states[sym]))
+            + f"<td class='setup4'>{setup_brief(states[sym], now)}</td></tr>"
             for sym in tickers]
     return "<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>" + "\n".join(rows) + "</table>"
 
@@ -759,6 +840,9 @@ def macro_html(macro: dict | None, now: datetime) -> str:
 def lock_status(st: dict, row: dict, now: datetime) -> str:
     """HTML: locked triggers with their Parabolic Climax, a setup forming, or what is missing."""
     spot, out = row["live_spot"], []
+    rv = reversal_now(st, row, now)
+    if rv:
+        out.append(reversal_html(rv))
     for side in ("call", "put"):
         t = st.get(f"{side}_lock")
         if not t:
@@ -774,6 +858,13 @@ def lock_status(st: dict, row: dict, now: datetime) -> str:
                        f"closes with it</small>")
     if out:
         return "<br>".join(out)
+    return _no_setup(row)
+
+
+def _no_setup(row: dict) -> str:
+    if not row.get("dmx") or row.get("vwap") is None or row.get("live_spot") is None:
+        return "No setup"
+    spot = row["live_spot"]
     d, side = row["dmx"], "call" if spot >= row["vwap"] else "put"
     need = []
     if side == "call" and d["dmx_score"] < 50:
@@ -1099,6 +1190,8 @@ CSS = """
 .m-buy_call{background:#138a36}.m-buy_put{background:#c62828}.m-ready_call{background:#7cc98f;color:#0d3d1b}
 .m-ready_put{background:#ef9a9a;color:#5c1010}.m-watch{background:#f2c200;color:#3d3000}.m-tp{background:#7b3fb5}
 .m-wait{background:#9aa3b2}
+.m-rev_pc{background:#00a3a3}.m-rev_cp{background:#e07b00}
+.rev{margin:2px 0}.rev-rev_pc b{color:#008080}.rev-rev_cp b{color:#c06000}
 .dchg{font-size:10px;font-weight:700}
 .trks{margin-left:auto;display:flex;gap:8px}
 .dot.trk{width:66px;height:66px;background:#24324d;flex-direction:column;line-height:1.15;font-size:10.5px;text-align:center}
@@ -1279,6 +1372,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
     """Full HTML page. states: per-ticker session state (with 'row' from evaluate_ticker_row)."""
     pre = pre or {}
     RENDER_ERRORS.clear()
+    _PAGE_NOW["now"] = now
     anchor = anchor_now(now)
     hold_text = hold_text or "options: by entry time 15 min (before 12:00) / 5 min / 2 min (after 15:30)"
     return f"""<!DOCTYPE html>
@@ -1291,7 +1385,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-30a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-30b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
@@ -1299,13 +1393,12 @@ data: Robinhood live feed · page v12-30a · anchor: {_e(anchor['regime'])} ({_e
 <h2>3. Active Trigger Execution &amp; Parabolic Exit Summary</h2>
 {_guard('Section 3', _section3, tickers, states, now, hold_text)}
 <h2>4. Options Flow: how contracts are shifting</h2>
-{_guard('Options flow', _flow, tickers, states)}
+{_guard('Options flow', _flow, tickers, states, now)}
 <p class='note' style='margin-top:4px'>From Robinhood option-chain snapshots every 2 min (nearest expiry, strikes within 8%
 of spot). Volume is the day's running total, so the difference between snapshots is what traded in between. Robinhood
 does not say whether a trade was a buy or a sell: "net delta traded" is the share-equivalent direction IF the
 contracts were bought. vol/OI above 1 = mostly new positions opened today. Walls = strike with the most open interest +
-volume above (calls) / below (puts) spot. Flow lean needs the last-15-min put/call ratio, premium and net delta to
-agree. Information only: never used for signals.</p>
+volume above (calls) / below (puts) spot. Setup now = the ticker's reversal / locks / setup forming / 3-Regime state. Information only: never used for signals.</p>
 <h2>Valid trigger locks now (trigger lock → Parabolic Climax)</h2>
 {_guard('Trigger locks', _tracking, tickers, states)}
 <div class="note">[LOCKED] = trigger locked when a 5-minute candle closed with the setup intact (right side of VWAP,

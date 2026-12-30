@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `181/181 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `182/182 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -322,6 +322,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   chain snapshot: most OI + volume above / below spot), "IN PLAY" once spot is past a wall; "≈ Chop zone lo–hi" =
   zero gamma ± `CHOP_PCT` 0.90% (the engine's own Gamma Flip Zone) with spot IN CHOP / above / below. Information
   only, never a signal; not backtested (no option-chain history).
+  REVERSAL SETUP (user, Dec 30 2026: "Reversal P to C or C to P"; `reversal_now` / `reversal_html`, display only): the
+  engine's own Reversal reading (first seen time kept in `st['rev_seen']`) or a lock invalidated by a reversal candle
+  within `REVERSAL_SHOW_S` 5 min -> 'rev_pc' (Put → Call, teal) / 'rev_cp' (Call → Put, orange): header dot + legend
+  ("REVERSAL P→C"; `mgmt_kind` after the BUY checks, before READY), Management Action line, top of the Setup / Lock
+  column, flash alert, and section 4. SECTION 4's last column is "Setup now" (`setup_brief`: reversal, valid locks,
+  setup forming, 3-Regime ACTIVE / Watch, else no setup); the Flow lean column was replaced (user, Dec 30 2026).
   HEADER DOTS / TICKER CELL / FLASH ALERTS (user's requests, Dec 19 2026): under the title a round dot per ticker
   coloured by its Management Action (`mgmt_kind`, same order as `management_html`: TP reached purple, BUY call green /
   put red, READY light green / light red, WATCH yellow, WAIT gray; click jumps to the row; legend under it). Section 1's

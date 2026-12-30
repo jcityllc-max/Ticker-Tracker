@@ -242,7 +242,7 @@ cells = tar_.flow_cells(stf)
 ok("flow: report row shows today / since open / last 15 min, premium, delta, hot strikes, walls, IV, lean",
    "today <b>" in cells[0] and "since 09:36 <b>" in cells[0] and "last 15 min <b>" in cells[0]
    and "calls <b>$" in cells[1] and "+" in cells[2] and " sh" in cells[2] and "$100 C +1.3K" in cells[3]
-   and "new positions" in cells[3] and "call wall $105" in cells[4] and "+4.0" in cells[5] and "Calls" in cells[6], cells)
+   and "new positions" in cells[3] and "call wall $105" in cells[4] and "+4.0" in cells[5] and len(cells) == 6, cells)
 _gm = tar_.gamma_map_html(stf, {"live_spot": 101.0, "gamma": {"zero_gamma_level": 100.5}}, at(9, 55))
 _gm2 = tar_.gamma_map_html(stf, {"live_spot": 106.0, "gamma": {"zero_gamma_level": 100.5}}, at(9, 55))
 ok("gamma map under the walls: squeeze up above the call wall, squeeze down below the put wall, chop zone = zero gamma +/-0.9%",
@@ -1077,11 +1077,27 @@ ok("dealer hedge flow: puts sold -> dealers SELLING shares (since when; short ga
    and "Dealers est. BUYING ~14.0K sh" in _hbuy and "upward pressure may be absorbed" in _hbuy
    and "waiting for two option-chain snapshots" in _hwait
    and _of.hedge_dir({"csh": 55.0, "psh": 45.0}) == "BALANCED", (_hsell, _hbuy))
+# REVERSAL SETUP (user, Dec 30 2026): "Reversal P to C or C to P" on the page, header dots, alerts, section 4
+_rs = tas.new_state()
+_rrow = {"signal_code": "WAIT", "live_spot": 100.0, "vwap": 99.0, "dmx": {"dmx_score": 10, "adx_expanding": True}}
+_rs["row"] = _rrow
+_rs["tracked"] = [{"side": "call", "price": 101.0, "climax": 103.0, "at": at(10, 0), "candle": at(9, 55),
+                   "status": "INVALIDATED", "status_at": at(10, 20), "note": "", "best": 100.0}]
+_rv = tar_.reversal_now(_rs, _rrow, at(10, 22))
+_rpage = tar_.render_html(["AAA"], {"AAA": _rs}, at(10, 22), pre={"AAA": {"spot": 100.0, "prior_close": 99.0}})
+_rold = tar_.reversal_now(_rs, _rrow, at(10, 26))
+_rs2 = tas.new_state(); _rrow2 = dict(_rrow, signal_code="REVERSAL_CALL"); _rs2["row"] = _rrow2
+_re1 = tar_.reversal_now(_rs2, _rrow2, at(11, 0)); _re2 = tar_.reversal_now(_rs2, _rrow2, at(11, 2))
+ok("reversal setup: invalidated call lock -> 'Reversal C → P' (dot, legend, alert, section 4 Setup now) for one candle; "
+   "engine Reversal Call -> 'Reversal P → C' keeping its first time",
+   _rv and _rv["kind"] == "rev_cp" and "m-rev_cp" in _rpage and "REVERSAL C→P" in _rpage and "Reversal C → P" in _rpage
+   and any("REVERSAL C → P" in x["text"] for x in tar_.alerts(["AAA"], {"AAA": _rs}, at(10, 22))) and "Setup now" in _rpage and "Flow lean" not in _rpage and _rold is None
+   and _re1["kind"] == "rev_pc" and _re2["at"] == at(11, 0) and tar_.mgmt_kind(_rs2, _rrow2) == "rev_pc", (_rv, _re2))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30b" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1343,6 +1359,6 @@ ok("Time to Execute: activated time, window extended while the setup is intact (
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 181
+TOTAL = 182
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)
