@@ -231,9 +231,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   2026; replaced the engine's fixed Execute / Abandon text; display only, never affects trading; `execution_html`): per
   activated trigger (valid Take Action lock, or 3-Regime ACTIVE on its `r3lock` side) the activation time, "Execute
   until" = last confirmation + `EXEC_WINDOW_S` 5 min (last confirmation = the latest candle close whose re-check found
-  the setup intact, `valid_at` + 5 min; 3-Regime: now, re-read every poll) with time left and "extended HH:MM", buys
-  paused now (`window_block`), and the hold (opt `max_hold_seconds` / `r3_max_hold`, stk `stock_hold`) counted from the
-  last confirmation with end time + time left; "no active trigger" once the factors melt. MANAGEMENT ACTION column (user's request, Dec 17 2026; replaced the Trigger Spot Price
+  the setup intact, `valid_at` + 5 min; 3-Regime: now, re-read every poll) with time left and "extended HH:MM", and
+  a short "opt buys paused" (`window_block`); "no active trigger" once the factors melt. The HOLD line (opt
+  `max_hold_seconds` / `r3_max_hold`, stk `stock_hold`, counted from the last confirmation, end time + time left) sits
+  under the MANAGEMENT ACTION instead (user, Dec 30 2026: too long; `exec_hold_html`, `.mhold`: "Hold: opt 5m → 14:30
+  (2:35 left) · stk 6m → 14:31 (3:35 left)"). MANAGEMENT ACTION column (user's request, Dec 17 2026; replaced the Trigger Spot Price
   column - display only, trading decides on its own; `management_html`, `.mgmt` / `.mpos`): what to do now (3-Regime
   TP reached -> sold-by time; 3-Regime ACTIVE -> BUY side > trigger, TP, hold; Take Action Buy; valid lock -> READY;
   3-Regime Watch; else WAIT) and, under it, the open position (`position_lines`: entry, now / option bid %, TP, stop,

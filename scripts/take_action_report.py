@@ -255,6 +255,10 @@ def management_html(st: dict, row: dict, holds: dict | None) -> str:
         ins = f"🟡 <b>WATCH</b> {_e(r['state'])} · not a buy yet"
     else:
         ins = "⏸️ <b>WAIT</b>: no valid trigger · no new buys"
+    try:   # display extra: never breaks the column
+        ins += exec_hold_html(st, _row_now(st, row))
+    except Exception:
+        pass
     pos = st.get("mgmt_pos")
     if pos:
         ins += "<div class='mpos'>" + "<br>".join(_e(x) for x in pos) + "</div>"
@@ -1015,8 +1019,7 @@ def _left(until: datetime, now: datetime) -> str:
     return f"{s // 60}:{s % 60:02d} left" if s > 0 else "re-checking at the candle close"
 
 
-def execution_html(st: dict, now: datetime) -> str:
-    import take_action_session as tas   # lazy: the session module imports this one
+def _exec_items(st: dict, now: datetime) -> list[tuple]:
     items = []
     for t in _live_locks(st):
         conf = t["at"]
@@ -1026,6 +1029,31 @@ def execution_html(st: dict, now: datetime) -> str:
     lk, r = st.get("r3lock"), st.get("regime3") or {}
     if lk and lk["status"] == "ACTIVE" and str(r.get("state", "")).startswith(f"ACTIVE {lk['side'].upper()}"):
         items.append(("3-Regime", lk["side"], lk["at"], now, False, True))   # re-read every poll: intact now
+    return items
+
+
+def exec_hold_html(st: dict, now: datetime) -> str:
+    """Hold of an activated trigger, counted from its last confirmation (user, Dec 30 2026: moved from Time to
+    Execute to under the Management Action, short: "Hold: opt 5m → 14:30 (2:35 left) · stk 6m → 14:31 (3:35 left)")."""
+    import take_action_session as tas   # lazy: the session module imports this one
+    out = []
+    for name, side, at, conf, crossed, r3 in _exec_items(st, now):
+        opt = tas.r3_max_hold(conf) if r3 else tas.max_hold_seconds(conf)
+        h = tas.stock_hold(conf)
+        hold = ([f"opt {opt // 60}m → {conf + timedelta(seconds=opt):%H:%M} ({_left(conf + timedelta(seconds=opt), now)})"]
+                if opt else ["opt TP+2m"])
+        if h["close_at"]:
+            hold.append(f"stk to {h['close_at']:%H:%M}")
+        else:
+            end = conf + timedelta(seconds=h["max_hold"])
+            hold.append(f"stk {h['max_hold'] // 60}m → {end:%H:%M} ({_left(end, now)})")
+        out.append(f"<div class='mhold'>Hold: {' · '.join(hold)}</div>")
+    return "".join(out)
+
+
+def execution_html(st: dict, now: datetime) -> str:
+    import take_action_session as tas   # lazy: the session module imports this one
+    items = _exec_items(st, now)
     if not items:
         return "<span class='muted'>no active trigger</span>"
     out = []
@@ -1038,17 +1066,7 @@ def execution_html(st: dict, now: datetime) -> str:
                      + (f"<br><small>extended {conf:%H:%M}: setup still intact</small>" if conf > at else ""))
         paused = [k for k, stock in (("opt", False), ("stk", True)) if tas.window_block(now, stock)]
         if paused:
-            lines.append(f"<small>buys paused now: {' · '.join(paused)} (outside buy window)</small>")
-        opt = tas.r3_max_hold(conf) if r3 else tas.max_hold_seconds(conf)
-        h = tas.stock_hold(conf)
-        hold = ([f"opt {opt // 60}m → {conf + timedelta(seconds=opt):%H:%M} ({_left(conf + timedelta(seconds=opt), now)})"]
-                if opt else ["opt TP+2m"])
-        if h["close_at"]:
-            hold.append(f"stk to {h['close_at']:%H:%M}")
-        else:
-            end = conf + timedelta(seconds=h["max_hold"])
-            hold.append(f"stk {h['max_hold'] // 60}m → {end:%H:%M} ({_left(end, now)})")
-        lines.append(f"<small>Hold: {' · '.join(hold)}; extends while the setup holds</small>")
+            lines.append(f"<small>{' · '.join(paused)} buys paused</small>")
         out.append("<div class='exi'>" + "<br>".join(lines) + "</div>")
     return "".join(out)
 
@@ -1217,6 +1235,7 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.mhold{font-size:8.5pt;margin-top:2px}
 .pgb{display:inline-block;margin:0 0 4px 0;padding:3px 10px;border-radius:4px;font-size:10.5pt;color:#fff}
 .pgb span{font-size:8.5pt;opacity:.9;margin-left:6px}.pgb-live{background:#c62828}.pgb-paper{background:#b26a00}
 .pgb-report{background:#1f6f3f}
@@ -1406,7 +1425,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-30c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-30d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

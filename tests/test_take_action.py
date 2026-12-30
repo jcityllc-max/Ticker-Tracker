@@ -1097,7 +1097,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30c" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30d" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1347,18 +1347,24 @@ _xs = tas.new_state()
 _xs["tracked"] = [{"side": "call", "price": 101.0, "climax": 103.0, "at": at(10, 42, 10), "candle": at(10, 40),
                    "valid_at": at(10, 45), "status": "ACTIVE", "status_at": at(10, 42), "note": "", "best": 100.0}]
 _x1 = tar.execution_html(_xs, at(10, 51))
+_xh1 = tar.exec_hold_html(_xs, at(10, 51))
+tar._PAGE_NOW["now"] = at(10, 51)
+_xm1 = tar.management_html(_xs, {"signal_code": "WAIT", "live_spot": 100.0, "vwap": 99.0}, {})
+tar._PAGE_NOW["now"] = None
 _xs["tracked"][0]["status"] = "EXPIRED"
 _x2 = tar.execution_html(_xs, at(10, 51))
 _xs["r3lock"] = {"side": "put", "trigger": 99.0, "tp": 97.0, "at": at(12, 20), "status": "ACTIVE"}
 _xs["regime3"] = {"state": "ACTIVE PUT EXECUTION"}
 _x3 = tar.execution_html(_xs, at(12, 30))
+_xh3 = tar.exec_hold_html(_xs, at(12, 30))
 _xs["regime3"] = {"state": "Put Watch"}
 _x4 = tar.execution_html(_xs, at(12, 31))
 ok("Time to Execute: activated time, window extended while the setup is intact (one candle from the last confirmation), "
    "time left, buys paused note, hold from the last confirmation; gone when the factors melt",
    "activated <b>10:42</b>" in _x1 and "Execute until <b>10:55</b> (4:00 left)" in _x1 and "extended 10:50" in _x1
-   and "opt 15m → 11:05 (14:00 left)" in _x1 and "stk 6m → 10:56" in _x1 and "no active trigger" in _x2
-   and "3-Regime PUT" in _x3 and "buys paused now: opt" in _x3 and "opt TP+2m" in _x3 and "no active trigger" in _x4,
+   and "Hold:" not in _x1 and "opt buys paused" in _x3 and "3-Regime PUT" in _x3 and "no active trigger" in _x2
+   and "no active trigger" in _x4 and "Hold: opt 15m → 11:05 (14:00 left) · stk 6m → 10:56" in _xh1
+   and "opt TP+2m" in _xh3 and "Hold:" in _xm1 and "extends while" not in _xh1,
    (_x1, _x3))
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
