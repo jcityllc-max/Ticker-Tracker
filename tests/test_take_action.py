@@ -1059,11 +1059,29 @@ ok("same-day remaining range: 11:00-15:30 on a full day (label 11:00 AM -> 3:30 
    and _an(24, 11, 30)["window_label"] == "11:00 AM → 12:30 PM" and _an(24, 12, 40)["window_label"] == "12:30 PM → 11:00 AM EST"
    and "12:45 PM" in _an(24, 11, 30)["execute_window"] and "12:55 PM" in _an(24, 11, 30)["abandon_rule"],
    (_an(29, 12, 0), _an(24, 11, 30)))
+# DEALER HEDGE FLOW (user, Dec 30 2026): calls sold -> dealers buy shares, puts sold -> dealers sell shares
+import options_flow as _of
+def _hrows(cv, pv):
+    return [{"strike": 100.0, "type": "call", "vol": cv, "oi": 5000, "mark": 1.2, "delta": 0.5, "iv": 0.4, "gamma": 0.05},
+            {"strike": 100.0, "type": "put", "vol": pv, "oi": 5000, "mark": 1.1, "delta": -0.5, "iv": 0.4, "gamma": 0.05}]
+_hs, _hb = tas.new_state(), tas.new_state()
+for _m, _cv, _pv in ((35, 100, 100), (37, 150, 300), (39, 200, 600), (41, 220, 900)):
+    _of.update_flow(_hs, _hrows(_cv, _pv), 100.0, at(9, _m))
+    _of.update_flow(_hb, _hrows(_pv, _cv), 100.0, at(9, _m))
+_hsell = tar_.hedge_html(_hs, {"live_spot": 95.0, "gamma": {"zero_gamma_level": 100.0}}, at(9, 41))
+_hbuy = tar_.hedge_html(_hb, {"live_spot": 106.0, "gamma": {"zero_gamma_level": 100.0}}, at(9, 41))
+_hwait = tar_.hedge_html(tas.new_state(), None, at(9, 41))
+ok("dealer hedge flow: puts sold -> dealers SELLING shares (since when; short gamma -> further downward pressure); calls "
+   "sold -> BUYING shares (long gamma -> may be absorbed); waiting before two snapshots",
+   "Dealers est. SELLING ~14.0K sh" in _hsell and "since <b>09:35</b>" in _hsell and "further downward pressure likely" in _hsell
+   and "Dealers est. BUYING ~14.0K sh" in _hbuy and "upward pressure may be absorbed" in _hbuy
+   and "waiting for two option-chain snapshots" in _hwait
+   and _of.hedge_dir({"csh": 55.0, "psh": 45.0}) == "BALANCED", (_hsell, _hbuy))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-29c" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1325,6 +1343,6 @@ ok("Time to Execute: activated time, window extended while the setup is intact (
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 180
+TOTAL = 181
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

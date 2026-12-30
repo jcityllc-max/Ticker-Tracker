@@ -575,6 +575,43 @@ def gamma_map_html(st: dict, row: dict | None, now: datetime) -> str:
     return "<div class='gmap'>" + "<br>".join(out) + "</div>"
 
 
+def hedge_html(st: dict, row: dict | None, now: datetime) -> str:
+    """DEALER HEDGE FLOW (user, Dec 30 2026), under the gamma map: are dealers estimated to be BUYING shares to hedge
+    calls they sold (upward pressure) or SELLING shares to hedge puts they sold (downward pressure), since when, and
+    whether gamma makes the follow-on hedging add to the move (short gamma) or lean against it (long gamma).
+    ESTIMATE (Robinhood gives no trade side; new volume assumed customer-bought); display only, never a signal."""
+    h = oflow.dealer_hedge(st, now)
+    if not h:
+        return "<div class='hedge'><small class='muted'>Dealer hedging: waiting for two option-chain snapshots</small></div>"
+    split = f"calls sold → buy {_k(h['buy'])} · puts sold → sell {_k(h['sell'])}"
+    when = f" since <b>{h['start']:%H:%M}</b>" if h["start"] else ""
+    if h["dir"] == "BUY":
+        head = f"<b class='callt'>⇧ Dealers est. BUYING ~{_k(h['net'])} sh</b> to hedge{when}"
+    elif h["dir"] == "SELL":
+        head = f"<b class='putt'>⇩ Dealers est. SELLING ~{_k(-h['net'])} sh</b> to hedge{when}"
+    else:
+        head = f"<b>⇔ Dealer hedging balanced</b>{when}"
+    lines = [head, f"<small>last {h['min']:.0f} min: {split}</small>"]
+    so = h.get("since_open")
+    if so:
+        n = so["csh"] - so["psh"]
+        lines.append(f"<small>since the open: net {'buy' if n >= 0 else 'sell'} {_k(abs(n))} sh</small>")
+    zg = ((row or {}).get("gamma") or {}).get("zero_gamma_level")
+    spot = (row or {}).get("live_spot")
+    if h["dir"] in ("BUY", "SELL") and zg and spot:
+        up = h["dir"] == "BUY"
+        lo, hi = zg * (1 - CHOP_PCT / 100), zg * (1 + CHOP_PCT / 100)
+        if spot < lo:
+            lines.append(f"<b>{'↑ further upward' if up else '↓ further downward'} pressure likely</b> "
+                         f"<small>(short γ below {_money(zg)}: dealer hedging chases the move)</small>")
+        elif spot > hi:
+            lines.append(f"<small>{'upward' if up else 'downward'} pressure may be absorbed (long γ above "
+                         f"{_money(zg)}: dealers lean against moves)</small>")
+        else:
+            lines.append(f"<small>{'upward' if up else 'downward'} pressure · in the gamma flip zone (either way)</small>")
+    return "<div class='hedge'>" + "<br>".join(lines) + "</div>"
+
+
 def skew_html(st: dict) -> str:
     """Directional Skew column (user's request, trimmed): the lean and one line of changes since
     the opening bell."""
@@ -963,7 +1000,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · {band_note}</small></td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
-            f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
+            f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}{hedge_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
             f"<td>{lock_status(st, row, now)}</td>"
             f"<td class='mgmt'>{management_html(st, row, holds)}</td>"
             f"<td class='exe'>{execution_html(st, now)}</td></tr>")
@@ -1087,6 +1124,7 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.hedge{margin-top:3pt;padding-top:3pt;border-top:1px dotted #c5cbd6}
 .exi+.exi{margin-top:6px;padding-top:6px;border-top:1px dashed #c8ced8}
 .err{margin:6px 0;padding:6px 10px;border:2px solid #d33;background:#fff3f3;color:#a00;font-weight:600}
 tr.call td:first-child,li.call{border-left:4px solid #1f9d55} tr.put td:first-child,li.put{border-left:4px solid #d64545}
@@ -1253,7 +1291,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-29c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-30a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `180/180 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `181/181 passed` and
 `36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -292,6 +292,14 @@ days and take several minutes; run them in the background. Add a test to the fak
   share equivalents (direction IF bought: Robinhood gives no trade side), hottest strikes with
   vol/OI, call / put walls and their move since the open, ATM IV change, and a flow lean that needs
   ratio, premium and delta to agree. Information only, never used for signals. Today's snapshots and put/call readings are saved on every page write to `logs/flow_<report|session>_<date>.pkl` (`save_flow`) and restored when the report or a session restarts (`load_flow`; user: a restart after an update blanked the walls / skew columns, and Robinhood has no option-chain history); tests point `FLOW_DIR` at a temp dir (take_action_fakes). The after-close snapshot uses `fetch_chain_greeks(..., need_gamma=False)`: contracts whose gamma Robinhood blanked after hours are kept (gamma 0) for flow / put-call; the engine's in-session fetch still drops them. The ticker cell shows the spot price and change vs the prior close under the symbol (`_flow_spot`, `.fspot`; user's request).
+  DEALER HEDGE FLOW (user, Dec 30 2026: know when dealers sell calls -> must buy shares, sell puts -> must sell shares;
+  `options_flow.dealer_hedge` / `hedge_dir`, `report.hedge_html`, `.hedge`, under the gamma map in the walls column):
+  ESTIMATE - Robinhood gives no trade side, new volume assumed customer-bought from dealers. Per snapshot step new call
+  volume x delta x 100 = shares dealers BUY (`csh`), new put volume x |delta| x 100 = shares they SELL (`psh`), over the
+  flow window (`FLOW_WINDOW_MIN`; before that the latest step). Direction BUY / SELL when one side is >= 60% of the
+  hedging (`HEDGE_SIDE` 0.20 net), else balanced; "since HH:MM" = consecutive steps with the same direction; net since
+  the opening snapshot; pressure line: spot below zero gamma -/+ CHOP_PCT (short gamma) -> "further up/downward pressure
+  likely", above (long gamma) -> "may be absorbed", inside -> flip zone. Display only, never a signal; not backtested.
   DIRECTIONAL SKEW (user's request, trimmed; `scripts/skew.py`, `skew_html`; shares ONE column with
   the Supply / Demand Walls, under a dashed divider (`.skewc`), to save space - user's request): only the
   bullish / bearish lean label and one line of changes SINCE THE OPENING SNAPSHOT: put/call change,

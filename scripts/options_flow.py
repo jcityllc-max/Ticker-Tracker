@@ -53,7 +53,7 @@ def update_flow(st: dict, rows: list[dict], spot: float, now: datetime) -> None:
 
 def traded(a: dict, b: dict) -> dict:
     """What traded between snapshot a (older) and b (newer), on the contracts both hold."""
-    out = {"cv": 0.0, "pv": 0.0, "cprem": 0.0, "pprem": 0.0, "delta": 0.0, "hot": [], "min": 0.0}
+    out = {"cv": 0.0, "pv": 0.0, "cprem": 0.0, "pprem": 0.0, "delta": 0.0, "csh": 0.0, "psh": 0.0, "hot": [], "min": 0.0}
     out["min"] = (b["t"] - a["t"]).total_seconds() / 60.0
     for k, nb in b["c"].items():
         na = a["c"].get(k)
@@ -68,6 +68,7 @@ def traded(a: dict, b: dict) -> dict:
             out["cprem" if k[0] == "call" else "pprem"] += dv * nb["mark"] * 100
         if nb["delta"] is not None:
             out["delta"] += dv * nb["delta"] * 100
+            out["csh" if k[0] == "call" else "psh"] += dv * abs(nb["delta"]) * 100   # dealer hedge, shares
         out["hot"].append({"type": k[0], "strike": k[1], "dv": dv, "vol": nb["vol"], "oi": nb["oi"]})
     out["hot"].sort(key=lambda h: -h["dv"])
     out["pcr"] = out["pv"] / out["cv"] if out["cv"] > 0 else None
@@ -135,6 +136,42 @@ def summary(st: dict, now: datetime) -> dict | None:
            "iv": atm_iv(last), "iv_open": atm_iv(op) if op else (None, None)}
     out["lean"] = lean(win)
     return out
+
+
+# DEALER HEDGE FLOW (user, Dec 30 2026: "know when dealers sell calls meaning they must buy shares, and when dealers
+# sell puts meaning they must sell shares"). ESTIMATE: Robinhood gives no trade side, so new volume is assumed to be
+# customers buying from dealers. Dealers short calls hedge by BUYING call delta x 100 shares per contract; dealers short
+# puts hedge by SELLING |put delta| x 100. Information only, never a signal; not backtested (no option-chain history).
+HEDGE_SIDE = 0.20   # direction only when one side is >= 60% of the hedging (net >= 20% of the total), else balanced
+
+
+def hedge_dir(w: dict | None) -> str | None:
+    if not w:
+        return None
+    tot, net = w.get("csh", 0.0) + w.get("psh", 0.0), w.get("csh", 0.0) - w.get("psh", 0.0)
+    if tot <= 0:
+        return None
+    return "BUY" if net >= HEDGE_SIDE * tot else "SELL" if net <= -HEDGE_SIDE * tot else "BALANCED"
+
+
+def dealer_hedge(st: dict, now: datetime) -> dict | None:
+    """Last FLOW_WINDOW_MIN window: shares dealers buy (calls sold) / sell (puts sold), net direction, since when that
+    direction has held (consecutive snapshot steps), and the total since the opening snapshot."""
+    fs = summary(st, now)
+    if not fs or not fs.get("window"):
+        return None
+    w = fs["window"]
+    d = hedge_dir(w)
+    if d is None:
+        return None
+    snaps = st["flow"]["snaps"]
+    start = None
+    for i in range(len(snaps) - 1, 0, -1):
+        if snaps[i - 1]["t"].date() != now.date() or hedge_dir(traded(snaps[i - 1], snaps[i])) != d:
+            break
+        start = snaps[i - 1]["t"]
+    return {"dir": d, "buy": w["csh"], "sell": w["psh"], "net": w["csh"] - w["psh"], "min": w["min"], "start": start,
+            "since_open": fs.get("since_open"), "t": fs["t"]}
 
 
 def lean(w: dict | None) -> str:
