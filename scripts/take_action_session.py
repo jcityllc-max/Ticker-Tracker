@@ -1692,13 +1692,15 @@ def _mtime(path: str) -> float | None:
         return None
 
 
-def session_report_target(path: str, own_mtime: float | None, fresh_s: float = 120.0) -> str:
-    """Where a paper / live session writes its page: the shared report.html, unless a separate
-    --report window rewrote it in the last `fresh_s` seconds (then logs/session_report.html, so the
-    two never overwrite each other)."""
-    m = _mtime(path)
-    if m is not None and m != own_mtime and 0 <= time.time() - m < fresh_s:
-        return os.path.join(os.path.dirname(path) or ".", "session_report.html")
+SESSION_PAGE = "session_report.html"   # paper / live sessions' own page; logs/report.html is the --report window's
+
+
+def session_report_target(path: str, own_mtime: float | None = None, fresh_s: float = 120.0) -> str:
+    """Where a paper / live session writes its page (user, Dec 30 2026: "why is report showing my live page"): ALWAYS
+    its own logs/session_report.html, never the --report window's report.html (it used to take report.html over
+    whenever no --report window had written it in the last 2 min)."""
+    if os.path.basename(path) == "report.html":
+        return os.path.join(os.path.dirname(path) or ".", SESSION_PAGE)
     return path
 
 
@@ -2288,8 +2290,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         raise ValueError(f"unknown engine {engine}")
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
     mode = ("live" if live else "paper") + ("_stock" if stock else "")
-    if report_path == "":
-        report_path = os.path.join(log_dir, "report.html")
+    if report_path == "":   # user, Dec 30 2026: report.html belongs to the --report window only
+        report_path = os.path.join(log_dir, SESSION_PAGE)
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, f"{mode}_take_action_{ex._now():%Y-%m-%d}.jsonl")
     log_f = open(log_path, "a", encoding="utf-8")
@@ -2439,8 +2441,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     target = session_report_target(report_path, report_mtime)
                     if target != report_path and not report_moved:
                         report_moved = True
-                        say("-", "REPORT", f"the --report window is updating {report_path}; this session's page "
-                            f"goes to {target}")
+                        say("-", "REPORT", f"this session's page is {target} (logs/report.html is for the "
+                            f"--report window only)")
                     if write_report_page(target, tickers, states, now, f"{mode} session".replace("_", " "),
                                          stock=stock, refresh_s=table_every_s,
                                          stop_pct=getattr(broker, "stop_loss_pct", STOP_LOSS_PCT)) and target == report_path:

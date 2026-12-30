@@ -1217,6 +1217,9 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.pgb{display:inline-block;margin:0 0 4px 0;padding:3px 10px;border-radius:4px;font-size:10.5pt;color:#fff}
+.pgb span{font-size:8.5pt;opacity:.9;margin-left:6px}.pgb-live{background:#c62828}.pgb-paper{background:#b26a00}
+.pgb-report{background:#1f6f3f}
 .hedge{margin-top:3pt;padding-top:3pt;border-top:1px dotted #c5cbd6}
 .exi+.exi{margin-top:6px;padding-top:6px;border-top:1px dashed #c8ced8}
 .err{margin:6px 0;padding:6px 10px;border:2px solid #d33;background:#fff3f3;color:#a00;font-weight:600}
@@ -1366,6 +1369,24 @@ def anchor_now(now: datetime) -> dict:
     return a
 
 
+def _page_kind(mode: str) -> tuple[str, str]:
+    m = (mode or "").lower()
+    if "live" in m:
+        return "live", "LIVE SESSION PAGE"
+    if "paper" in m:
+        return "paper", "PAPER SESSION PAGE"
+    return "report", "REPORT ONLY"
+
+
+def page_banner(mode: str, tickers) -> str:
+    """Which page this is, in the header bar (user, Dec 30 2026: the live session's page was mistaken for the report)."""
+    kind, label = _page_kind(mode)
+    sub = {"live": f"real orders · {', '.join(tickers)} · this is NOT the report window",
+           "paper": f"no orders · {', '.join(tickers)} · this is NOT the report window",
+           "report": "no trading · all tickers · logs/report.html"}[kind]
+    return f"<div class='pgb pgb-{kind}'><b>{'🔴 ' if kind == 'live' else ''}{label}</b> <span>{_e(sub)}</span></div>"
+
+
 def render_html(tickers, states, now: datetime, mode: str = "report only (no trading)", pre: dict | None = None,
                 hold_text: str = "", refresh_s: int = REFRESH_S, holds: dict | None = None,
                 trackers: list[dict] | None = None) -> str:
@@ -1378,14 +1399,14 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="refresh" content="{_refresh_in(now, refresh_s)}">
-<title>Take Action Report {now:%H:%M} ET</title><style>{CSS}</style>
+<title>{_e(_page_kind(mode)[1])} · Take Action {now:%H:%M} ET</title><style>{CSS}</style>
 <script>try{{document.documentElement.className='t-'+(localStorage.getItem('ta_theme')||'light')}}catch(e){{}}</script></head><body>
 <script type="application/json" id="alerts">{json.dumps(_guard('alerts', alerts, tickers, states, now, empty=[])).replace("</", "<\\/")}</script>
 <div id="flash"></div>
 <h1>Automated Take Action Report</h1>
-<div class="hdr" id="hdr">{THEME_SWITCH}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
+<div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-30b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-30c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

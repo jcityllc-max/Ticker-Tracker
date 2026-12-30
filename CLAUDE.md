@@ -262,10 +262,12 @@ days and take several minutes; run them in the background. Add a test to the fak
   prior close + pre-market price before 9:30, the full engine (locks evaluated every 30 s) in
   session (started late or after the close, `catch_up` first replays today's completed candles
   silently so every column and the day's lock tracking are filled; nothing is entered), and the
-  last session values + after-hours price after 16:00. Paper/live sessions also write
-  `logs/report.html` every `table_every_s` - unless a separate `--report` window rewrote it in the last 2 min, then
-  `logs/session_report.html` (`session_report_target`, so the two never overwrite each other); a report failure
-  must never stop a session. TRADING ENGINE START (user's rule): a paper / live session started before
+  last session values + after-hours price after 16:00. Paper/live sessions write their own page
+  `logs/session_report.html` every `table_every_s` and NEVER `logs/report.html` (user, Dec 30 2026: the live session's
+  3-ticker page kept replacing the report; `session_report_target`, `SESSION_PAGE`). PAGE BANNER in the header bar
+  (`page_banner`, `.pgb`): red "🔴 LIVE SESSION PAGE · real orders · tickers · this is NOT the report window", amber
+  PAPER SESSION PAGE, green "REPORT ONLY · no trading"; the browser tab title starts with the same label. A report
+  failure must never stop a session. TRADING ENGINE START (user's rule): a paper / live session started before
   `ENGINE_START` 9:25 ET waits (no login, no trading) until 9:25.
   TABLES UP AT 9:30 (user, Dec 23 2026: DMX state / Algorithmic Action came only after 9:35): (1) the report fetches
   5-min candles and option chains from `ENGINE_START` 9:25 (warm-up; chains reused at the open until `CHAIN_REFRESH_S`;

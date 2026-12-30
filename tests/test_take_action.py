@@ -648,7 +648,7 @@ ok("stock paper: buys shares at the ask on call signals with a 5% stop, places N
    and all("share(s) at ask" in l and "Buy Call" in l and "(-5%)" in l for l in ent), (ent[:1], calls[:2]))
 crash = Market(path=lambda m: 0.0 if m < 30 else (0.12 * (m - 30) if m < 79 else 0.12 * 49 - 25 * (m - 79)),
                vol=lambda m: 1_000_000 if m < 30 else 1_600_000)
-rep_stock = os.path.join(tempfile.mkdtemp(), "report.html")
+rep_stock = os.path.join(tempfile.mkdtemp(), "session_report.html")
 summ_c, lines_c, _ = run_session(crash, at(9, 25), stock=True, report_path=rep_stock)
 ok("stock paper: a fast drop after entry exits at STOP_LOSS_5PCT", any("STOP_LOSS_5PCT" in l for l in ev(lines_c, "EXIT (SIM)")),
    ev(lines_c, "EXIT (SIM)")[-3:])
@@ -1097,7 +1097,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30b" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30c" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1194,11 +1194,15 @@ ok("engine: started at 9:00 -> waits until 9:25 before logging in / trading; rep
    and tas.REPORT_START == tas.dtime(8, 30) and not any(l[:5] < "09:25" and " ENTRY" in l for l in _sl), _wl[:1])
 _tmp = tempfile.mkdtemp()
 _rp = os.path.join(_tmp, "report.html")
-ok("report file: a session writes report.html unless a --report window updated it in the last 2 min",
-   tas.session_report_target(_rp, None) == _rp
-   and (open(_rp, "w").write("x") or True)
-   and tas.session_report_target(_rp, None).endswith("session_report.html")
-   and tas.session_report_target(_rp, os.path.getmtime(_rp)) == _rp)
+_bl = tar_.page_banner("live stock session", ["TSLA"]); _bp = tar_.page_banner("paper session", ["TSLA"])
+_br = tar_.page_banner("report only (no trading)", ["TSLA"])
+ok("report file: a paper / live session NEVER writes report.html (always logs/session_report.html); the header says "
+   "LIVE SESSION PAGE in red / PAPER SESSION PAGE / REPORT ONLY (user, Dec 30 2026)",
+   tas.session_report_target(_rp).endswith("session_report.html")
+   and (open(_rp, "w").write("x") or True) and tas.session_report_target(_rp).endswith("session_report.html")
+   and "pgb pgb-live" in _bl and "LIVE SESSION PAGE" in _bl and "NOT the report window" in _bl
+   and "pgb pgb-paper" in _bp and "pgb pgb-report" in _br and "REPORT ONLY" in _br and "LIVE" not in _br
+   and ".pgb-live{background:#c62828}" in tar_.CSS)
 
 def broken(rh):
     rh.stocks.get_news = lambda sym: (_ for _ in ()).throw(RuntimeError("404"))
