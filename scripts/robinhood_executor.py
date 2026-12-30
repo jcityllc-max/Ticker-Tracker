@@ -1192,7 +1192,13 @@ def main(argv: list[str] | None = None) -> int:
                         help="--watch: use the nearest expiration when the ticker has no 0DTE contracts")
     parser.add_argument("--take-action", action="store_true",
                         help="run the Take Action engine (watchlist, or --tickers); with --paper or --live")
-    parser.add_argument("--max-trades-day", type=int, default=3, help="--live --take-action: max entries per day")
+    parser.add_argument("--max-trades-day", type=int, default=9,
+                        help="--live --take-action: max entries per day, all tickers together (default 9)")
+    parser.add_argument("--max-open", type=int, default=1,
+                        help="--live --take-action: max tickers held at once (default 1: sell first, then buy the next)")
+    parser.add_argument("--max-trades-ticker", type=int, default=3,
+                        help="--live --take-action: max entries per ticker per day (default 3; one position per "
+                             "ticker at a time)")
     parser.add_argument("--max-daily-loss", type=float, default=100.0,
                         help="--live --take-action: stop new entries after this estimated loss ($)")
     parser.add_argument("--approval-timeout", type=float, default=60.0,
@@ -1268,7 +1274,7 @@ def main(argv: list[str] | None = None) -> int:
             f"qty {args.qty} | stop loss {args.stop_loss_pct:g}% per trade"
         what += " | 3-Regime engine" if args.engine == "regime" else " | Take Action engine"
         print(f"LIVE TRADING with REAL money in account ...{acct[-4:]}: {', '.join(args.tickers or ['full watchlist'])} | "
-              f"{what} | max {args.max_trades_day} trades | stop at est. -${args.max_daily_loss:,.0f}\n"
+              f"{what} | max {args.max_trades_day} trades ({args.max_trades_ticker} per ticker, {args.max_open} held at a time) | stop at est. -${args.max_daily_loss:,.0f}\n"
               f"Every entry needs Approve on your phone. Type STOP in the ntfy reply topic or press Ctrl+C to halt.")
         if args.auto_start:
             started = _now()   # when Windows actually started the task (user, Dec 28 2026: 9:25 task alert came 9:37)
@@ -1294,7 +1300,7 @@ def main(argv: list[str] | None = None) -> int:
         take_action_session.run_take_action(
             args.tickers, qty=args.qty, poll_s=args.poll, live=True, approver=approver,
             max_trades=args.max_trades_day, max_daily_loss=args.max_daily_loss,
-            approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
+            max_per_ticker=args.max_trades_ticker, max_open=args.max_open, approval_timeout=args.approval_timeout, stop_loss_pct=args.stop_loss_pct / 100, stock=args.stock,
             stock_stop_loss_pct=args.stock_stop_loss_pct / 100, engine=args.engine)
         return 0
     if args.watch and not args.paper:

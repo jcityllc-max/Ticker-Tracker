@@ -48,7 +48,7 @@ python3 scripts/robinhood_executor.py                    # no flag: runs as an M
 ```
 
 Run all three test scripts after any change; they must print `46/46 passed`, `182/182 passed` and
-`36/36 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
+`38/38 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
 ## Rules for Claude
@@ -67,8 +67,11 @@ days and take several minutes; run them in the background. Add a test to the fak
   notification refused with 429 after `RATE_WAITS` 5 / 10 / 20 s (a 429 is not accepted, so no duplicate), then gives up.
 - Live Take Action safety: the buy is always placed at the approved limit, never higher;
   entry window re-checked after approval; buying power checked before prompting; limits
-  `--max-trades-day` (default 3) and `--max-daily-loss` (default $100, estimated from limit
-  prices); STOP typed into the reply topic or Ctrl+C stops entries and closes positions this
+  `--max-trades-day` (default 9, all tickers together), `--max-trades-ticker` (default 3 filled entries per
+  ticker per day; user, Dec 30 2026: each of TSLA / SOXL / ANT bought and sold up to 3x a day; `LiveBroker.max_per_ticker` / `ticker_entries`, checked in `entry_block(sym)`), `--max-open` (default 1; user, Dec 30 2026: "It cannot hold more than 1 ticker at
+  a time. It must sell first": no other ticker is offered for approval while one is held or awaiting approval;
+  `open_syms` + pending entry futures; a stuck exit keeps the ticker held) and `--max-daily-loss` (default
+  $100, estimated from limit prices); STOP typed into the reply topic or Ctrl+C stops entries and closes positions this
   session opened (including an order that fills after STOP); exits that cannot fill alert the
   phone, stop new entries and keep retrying. Positions not opened by the session are never touched.
 - Live trading requires `RH_ACCOUNT_NUMBER` (the user's dedicated account) and refuses to start

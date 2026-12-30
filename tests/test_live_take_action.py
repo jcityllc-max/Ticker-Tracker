@@ -309,6 +309,28 @@ summ_n, lines_n, calls_n = live(steep_market(), phone_n, engine="regime", max_tr
 ok("live 3-Regime: rejected on the phone -> no order at all", phone_n.requests and not orders(calls_n, "order_buy_option_limit"),
    len(phone_n.requests))
 
-TOTAL = 36
+# ---------------------------------------------------------------- per-ticker limit (user, Dec 30 2026)
+_lb = tas.LiveBroker(FakePhone(), 1, True, lambda *a, **k: None, max_trades=9, pool=SyncPool(), max_per_ticker=3)
+_lb.ticker_entries = {"TSLA": 3, "SOXL": 2}; _lb.entries_today = 5
+_lb2 = tas.LiveBroker(FakePhone(), 1, True, lambda *a, **k: None, max_trades=9, pool=SyncPool(), max_per_ticker=3)
+_lb2.entries_today = 9
+_ex_src = open(os.path.join(os.path.dirname(__file__), "..", "scripts", "robinhood_executor.py")).read()
+ok("live: each ticker up to 3 entries a day (TSLA at 3 blocked, SOXL / ANT still allowed), 9 in all; defaults 9 / 3",
+   "TSLA daily limit 3" in (_lb.entry_block("TSLA") or "") and _lb.entry_block("SOXL") is None
+   and _lb.entry_block("ANT") is None and "daily trade limit 9" in (_lb2.entry_block("ANT") or "")
+   and '"--max-trades-day", type=int, default=9' in _ex_src and '"--max-trades-ticker", type=int, default=3' in _ex_src,
+   (_lb.entry_block("TSLA"), _lb.entry_block("SOXL")))
+
+_lo = tas.LiveBroker(FakePhone(), 1, True, lambda *a, **k: None, max_trades=9, pool=SyncPool(), max_per_ticker=3,
+                     max_open=1)
+_o0 = _lo.entry_block("SOXL")
+_lo.open_syms.add("TSLA"); _o1 = _lo.entry_block("SOXL")
+_lo.open_syms.discard("TSLA"); _lo.futures["ANT"] = ("entry", None, {}); _o2 = _lo.entry_block("TSLA")
+_lo.futures["ANT"] = ("exit", None, {}); _o3 = _lo.entry_block("TSLA")
+ok("live: one ticker held at a time - TSLA open or ANT waiting for approval blocks the others; free once sold",
+   _o0 is None and "holding TSLA" in (_o1 or "") and "sell first" in (_o1 or "") and "holding ANT" in (_o2 or "")
+   and _o3 is None and '"--max-open", type=int, default=1' in _ex_src, (_o0, _o1, _o2, _o3))
+
+TOTAL = 38
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

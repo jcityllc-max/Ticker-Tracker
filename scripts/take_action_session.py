@@ -1640,7 +1640,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
     elif window_block(now, getattr(broker, "stock", False)):
         blocked = window_block(now, getattr(broker, "stock", False))
     else:
-        blocked = broker.entry_block()
+        blocked = broker.entry_block(sym)
     if blocked:
         note = (sig, blocked.split(" (")[0])
         if st["last_note"] != note:
@@ -1860,7 +1860,7 @@ class PaperBroker:
         self.qty, self.nearest, self.say = qty, nearest, say
         self.trades: list[dict] = []
 
-    def entry_block(self) -> str | None:
+    def entry_block(self, sym: str | None = None) -> str | None:
         return None
 
     def enter(self, sym, st, side, sig, row, spot, now) -> None:
@@ -1957,7 +1957,7 @@ class StockPaperBroker(PaperBroker):
 
 class ReportBroker(PaperBroker):
     """Report-only: the engine runs exactly as in a session, but nothing is ever entered."""
-    def entry_block(self) -> str | None:
+    def entry_block(self, sym: str | None = None) -> str | None:
         return "report only (no trading)"
 
     def enter(self, *a, **k) -> None:  # never reached: entry_block always blocks
@@ -1971,8 +1971,15 @@ class LiveBroker:
     mult = 100   # option contract multiplier (1 for shares)
 
     def __init__(self, approver, qty: int, nearest: bool, say, max_trades: int = 3,
-                 max_daily_loss: float = 100.0, approval_timeout: float = 60.0, pool=None):
+                 max_daily_loss: float = 100.0, approval_timeout: float = 60.0, pool=None,
+                 max_per_ticker: int | None = None, max_open: int | None = None):
         self.approver, self.qty, self.nearest, self.say = approver, qty, nearest, say
+        # PER-TICKER LIMIT (user, Dec 30 2026: hold all 3 stocks, one position each at a time, each bought + sold up
+        # to 3x a day): filled entries per ticker; None = only the session total applies (old behaviour)
+        self.max_per_ticker, self.ticker_entries = max_per_ticker, {}
+        # ONE AT A TIME (user, Dec 30 2026: "It cannot hold more than 1 ticker at a time. It must sell first"): at most
+        # max_open tickers held or waiting for approval at once; None = no cap (old behaviour)
+        self.max_open, self.open_syms = max_open, set()
         self.max_trades, self.max_daily_loss, self.approval_timeout = max_trades, max_daily_loss, approval_timeout
         self.pool = pool or ThreadPoolExecutor(max_workers=4)
         self.futures: dict[str, tuple] = {}
@@ -1990,14 +1997,25 @@ class LiveBroker:
             self.say("-", "PHONE", f"notification failed: {e}")
 
     # ---- limits
-    def entry_block(self) -> str | None:
+    def entry_block(self, sym: str | None = None) -> str | None:
         if self.stopped:
             return f"live trading stopped ({self.stopped})"
         if self.entries_today + self.reserved >= self.max_trades:
             return f"daily trade limit {self.max_trades} reached"
+        if sym and self.max_per_ticker and self.ticker_entries.get(sym, 0) >= self.max_per_ticker:
+            return f"{sym} daily limit {self.max_per_ticker} trades reached"
+        if self.max_open:
+            busy = set(self.open_syms) | {k for k, v in self.futures.items() if v[0] == "entry"}
+            busy.discard(sym)
+            if len(busy) >= self.max_open:
+                return (f"holding {', '.join(sorted(busy))}: max {self.max_open} position at a time, "
+                        f"sell first" if self.max_open == 1 else f"max {self.max_open} positions at a time")
         if self.realized <= -self.max_daily_loss:
             return f"daily loss limit ${self.max_daily_loss:,.0f} reached (est. {self.realized:+,.2f})"
         return None
+
+    def _tk(self, sym) -> str:
+        return f" ({sym} {self.ticker_entries.get(sym, 0)}/{self.max_per_ticker})" if self.max_per_ticker else ""
 
     def busy(self) -> bool:
         return bool(self.futures)
@@ -2044,7 +2062,7 @@ class LiveBroker:
                + (f"Spot {spot:.2f}. 3-Regime exits automatically: {plan}.\n" if r3 else
                   f"Spot {spot:.2f}. Exits automatically at Parabolic Climax {tp:.2f}, stop loss at option bid "
                   f"{limit * (1 - spct):.2f} (-{int(round(spct * 100))}%), or after {max_hold // 60} min.\n")
-               + f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
+               + f"Today: {self.entries_today}/{self.max_trades} trades{self._tk(sym)}, est. P&L {self.realized:+,.2f}.")
         self.say(sym, "APPROVAL", f"sent to phone: BUY {self.qty} {contract} limit ${limit:.2f}, max ${cost:,.2f} "
                  f"(expires {int(self.approval_timeout)}s)")
         self.reserved += 1
@@ -2127,6 +2145,8 @@ class LiveBroker:
             _on_skipped(st, ctx["sig"], ctx["side"], now)
             return
         self.entries_today += 1
+        self.ticker_entries[sym] = self.ticker_entries.get(sym, 0) + 1
+        self.open_syms.add(sym)
         trade = {"ticker": sym, "action": ctx["sig"], "side": ctx["side"], "opt": ctx["opt"],
                  "contract": ctx["contract"], "qty": res["held"], "entry_spot": ctx["spot"],
                  "entry_at": res["at"], "entry_fill": ctx["limit"], "entry_limit": ctx["limit"],
@@ -2162,6 +2182,7 @@ class LiveBroker:
         pos.update(state="CLOSED", exit_reason=ctx["reason"], exit_spot=ctx["spot"], exit_fill=sold_at,
                    exit_limit=sold_at, held_s=held, pnl=pnl, exit_order_ids=res["order_ids"])
         st["position"] = None
+        self.open_syms.discard(sym)
         self.say(sym, "EXIT (LIVE)", f"{ctx['reason']} | SOLD {sold} {pos['contract']} at avg >= ${sold_at:.2f} "
                  f"after {held // 60}:{held % 60:02d} | est. P&L {pnl:+,.2f} | day {self.realized:+,.2f}")
         self._phone(f"{sym}: sold {pos['contract']}", f"{ctx['reason']}, est. P&L {pnl:+,.2f} (day {self.realized:+,.2f})",
@@ -2241,7 +2262,7 @@ class StockLiveBroker(LiveBroker):
         title = f"{sym} {sig.replace('_', ' ')}: approve live STOCK order?"
         msg = (f"BUY {self.qty} share(s) of {sym} at limit ${limit:.2f} (bid {q['bid']:.2f} / ask {q['ask']:.2f}), "
                f"max cost ${cost:,.2f}.\nSpot {spot:.2f}. Exits automatically: {plan}.\n"
-               f"Today: {self.entries_today}/{self.max_trades} trades, est. P&L {self.realized:+,.2f}.")
+               f"Today: {self.entries_today}/{self.max_trades} trades{self._tk(sym)}, est. P&L {self.realized:+,.2f}.")
         self.say(sym, "APPROVAL", f"sent to phone: BUY {contract} limit ${limit:.2f}, max ${cost:,.2f} "
                  f"(expires {int(self.approval_timeout)}s)")
         self.reserved += 1
@@ -2285,7 +2306,8 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
                     max_daily_loss: float = 100.0, approval_timeout: float = 60.0, live_pool=None,
                     stop_loss_pct: float = STOP_LOSS_PCT, stock: bool = False,
                     stock_stop_loss_pct: float = STOCK_STOP_LOSS_PCT, report_path: str | None = "",
-                    engine: str = "take_action") -> dict:
+                    engine: str = "take_action", max_per_ticker: int | None = None,
+                    max_open: int | None = None) -> dict:
     if engine not in ("take_action", "regime"):
         raise ValueError(f"unknown engine {engine}")
     tickers = [t.upper() for t in (tickers or eng.WATCHLIST)]
@@ -2307,10 +2329,12 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         if approver is None:
             raise RuntimeError("live mode needs a phone approver (NTFY_TOPIC / NTFY_REPLY_TOPIC)")
         broker = (StockLiveBroker if stock else LiveBroker)(approver, qty, nearest, say, max_trades, max_daily_loss,
-                                                             approval_timeout, live_pool)
+                                                             approval_timeout, live_pool, max_per_ticker, max_open)
         broker.engine = engine   # user approved the 3-Regime engine for live (Dec 17 2026); phone approval unchanged
         say("-", "START", f"TAKE ACTION LIVE session: REAL orders, each entry needs Approve on your phone | "
-            f"{', '.join(tickers)} | qty {qty} | max {max_trades} trades/day | stop after est. loss "
+            f"{', '.join(tickers)} | qty {qty} | max {max_trades} trades/day"
+            + (f", {max_per_ticker} per ticker" if max_per_ticker else "")
+            + (f", max {max_open} held at a time" if max_open else "") + " | stop after est. loss "
             f"${max_daily_loss:,.0f} | approval timeout {int(approval_timeout)}s | log {log_path}")
     else:
         broker = (StockPaperBroker if stock else PaperBroker)(qty, nearest, say)
@@ -2361,7 +2385,9 @@ def run_take_action(tickers: list[str] | None = None, qty: int = 1, nearest: boo
         acct = account_snapshot()
         say("-", "ACCOUNT", f"buying power ${acct['buying_power'] or 0:,.2f} | open option positions: "
             f"{acct['open_option_positions'] or 'none'} (positions not opened by this session are never touched)")
-        broker._phone("Live session started", f"Watching {', '.join(tickers)}. Max {max_trades} trades, "
+        broker._phone("Live session started", f"Watching {', '.join(tickers)}. Max {max_trades} trades"
+                      + (f" ({max_per_ticker} per ticker)" if max_per_ticker else "")
+                      + (f", {max_open} held at a time" if max_open else "") + ", "
                       f"stop at est. -${max_daily_loss:,.0f}. Type STOP here to halt.", priority=3)
 
     states = {t: new_state() for t in tickers}
