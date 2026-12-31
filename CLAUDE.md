@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `182/182 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `183/183 passed` and
 `38/38 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -329,6 +329,16 @@ days and take several minutes; run them in the background. Add a test to the fak
   chain snapshot: most OI + volume above / below spot), "IN PLAY" once spot is past a wall; "≈ Chop zone lo–hi" =
   zero gamma ± `CHOP_PCT` 0.90% (the engine's own Gamma Flip Zone) with spot IN CHOP / above / below. Information
   only, never a signal; not backtested (no option-chain history).
+  SESSION PROJECTED HIGH / LOW column (user, Dec 30 2026: at 3:30 PM it kept showing the Same-Day Remaining Range;
+  `range_cell`, display only - the engine's range_high / range_low, triggers and climax are unchanged): ALWAYS the
+  24-hour band (`band_24h`: spot ± ATR_MULTIPLIERS x ATR5, time scale 1.00, recomputed every write so a stale row can't
+  leave the remaining range up); 11:00-3:30 (by `anchor_now(now)`, and only from a row built in that window) the
+  remaining band above it (`.rem`): the engine's statistical halves (`up_half` / `dn_half`: volume pace, momentum,
+  DMX / ADX, ticker phase, IV, catalyst) x (1 + `TAILWIND_EXPAND` 0.15 per tailwind; long gamma above zero γ + CHOP_PCT
+  removes one), `tailwinds`: DMX ±50 with ADX expanding, 30-min volume pace >= 1.2x (`row['vol_pace_30m']`, set in
+  `step`), dealer hedge flow that way, short gamma; stopped at the nearest wall that way (`_headwinds`: supply / demand
+  wall from walls.py, call / put wall from the option flow) unless `TAILWINDS_TO_BREAK` 3 tailwinds push through (then
+  capped at the next wall). Lines say the tailwinds and "stalls at supply $x" / "breaks call wall $x". Not backtested.
   REVERSAL SETUP (user, Dec 30 2026: "Reversal P to C or C to P"; `reversal_now` / `reversal_html`, display only): the
   engine's own Reversal reading (first seen time kept in `st['rev_seen']`) or a lock invalidated by a reversal candle
   within `REVERSAL_SHOW_S` 5 min -> 'rev_pc' (Put → Call, teal) / 'rev_cp' (Call → Put, orange): header dot + legend

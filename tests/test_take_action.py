@@ -1093,11 +1093,31 @@ ok("reversal setup: invalidated call lock -> 'Reversal C → P' (dot, legend, al
    _rv and _rv["kind"] == "rev_cp" and "m-rev_cp" in _rpage and "REVERSAL C→P" in _rpage and "Reversal C → P" in _rpage
    and any("REVERSAL C → P" in x["text"] for x in tar_.alerts(["AAA"], {"AAA": _rs}, at(10, 22))) and "Setup now" in _rpage and "Flow lean" not in _rpage and _rold is None
    and _re1["kind"] == "rev_pc" and _re2["at"] == at(11, 0) and tar_.mgmt_kind(_rs2, _rrow2) == "rev_pc", (_rv, _re2))
+# PROJECTED RANGE COLUMN (user, Dec 30 2026): 24-hour band always; 11:00-3:30 remaining band above it, walls stop it
+# unless 3+ tailwinds break through; display only
+_rrw = {"ticker": "TSLA", "live_spot": 100.0, "atr_5": 4.0, "up_half": 1.0, "dn_half": 1.0,
+        "anchor": {"regime": "Same-Day Remaining Range"}, "dmx": {"dmx_score": 60, "adx_expanding": True},
+        "vol_pace_30m": 1.5, "gamma": {"zero_gamma_level": 103.0}, "range_high": 101, "range_low": 99}
+_real_hw, _real_tw = tar_._headwinds, tar_.tailwinds
+tar_._headwinds = lambda st, row, now, side: [(100.6, "supply"), (101.8, "call wall")] if side > 0 else []
+tar_.tailwinds = lambda st, row, now, side: ["DMX +60", "volume 1.5x"] if side > 0 else []
+_rb2 = tar_.remaining_bound({}, _rrw, at(13, 0), 1)
+tar_.tailwinds = lambda st, row, now, side: ["DMX +60", "volume 1.5x", "dealers buying"] if side > 0 else []
+_rb3 = tar_.remaining_bound({}, _rrw, at(13, 0), 1)
+_rdn = tar_.remaining_bound({}, _rrw, at(13, 0), -1)
+_rc_in = tar_.range_cell({}, _rrw, at(13, 0)); _rc_out = tar_.range_cell({}, _rrw, at(15, 45))
+tar_._headwinds, tar_.tailwinds = _real_hw, _real_tw
+ok("projected range: 2 tailwinds stall at the first wall; 3 break it (capped at the next); no tailwind = statistical; "
+   "24-hour band always, remaining band only 11:00-3:30",
+   _rb2["price"] == 100.6 and "stalls at supply" in _rb2["note"] and _rb3["price"] == 101.45
+   and "breaks supply" in _rb3["note"] and _rdn["price"] == 99.0
+   and "remaining to 3:30 PM" in _rc_in and "24-hour band ±3.40" in _rc_in and "$103.40 / $96.60" in _rc_in
+   and "remaining" not in _rc_out and "24-hour band" in _rc_out, (_rb2, _rb3, _rdn, _rc_out))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-30d" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31a" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1369,6 +1389,6 @@ ok("Time to Execute: activated time, window extended while the setup is intact (
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 182
+TOTAL = 183
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

@@ -1530,6 +1530,7 @@ def step(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], daily
         "mom_30m": (spot - today[max(0, len(today) - 6)].get("open", today[max(0, len(today) - 6)]["close"])) / daily["atr_5"] if daily["atr_5"] else None,
     }
     row = eng.evaluate_ticker_row(item, anchor)
+    row["vol_pace_30m"] = item["vol_pace_30m"]   # for the report's remaining-range tailwinds (display only)
     st["row"] = row
     log_range(sym, st, now, spot, today[-1], item, row, anchor)
     st["bars"] = bars          # completed 5-min candles, for the supply / demand zone column

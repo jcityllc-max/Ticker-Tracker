@@ -1071,6 +1071,110 @@ def execution_html(st: dict, now: datetime) -> str:
     return "".join(out)
 
 
+# PROJECTED RANGE COLUMN (user, Dec 30 2026: at 3:30 PM the column did not go back to the 24-hour band; always show the
+# 24-hour band, and 11:00-3:30 the remaining-session high / low right above it, sensitive to volume, momentum, dealer
+# flow and IV, stalling at major walls unless tailwinds are strong enough to break through). DISPLAY ONLY: the engine's
+# own range_high / range_low (Take Action triggers / climax) are unchanged. Not backtested.
+TAILWIND_EXPAND = 0.15   # each tailwind widens the statistical half-range by 15%
+TAILWINDS_TO_BREAK = 3   # tailwinds needed to break the first wall (then capped at the next one)
+
+
+def band_24h(row: dict) -> tuple[float, float, float] | None:
+    """The engine's 24-hour band (time scale 1.00) around spot NOW, whatever anchor the row was built with."""
+    spot, atr5 = row.get("live_spot"), row.get("atr_5")
+    if not spot or not atr5:
+        return None
+    half = round(eng.ATR_MULTIPLIERS.get(str(row.get("ticker", "")).upper(), 0.85) * atr5, 2)
+    return round(spot + half, 2), round(spot - half, 2), half
+
+
+def tailwinds(st: dict, row: dict, now: datetime, side: int) -> list[str]:
+    """Forces pushing price toward one side (+1 up, -1 down) now."""
+    tw, d = [], row.get("dmx") or {}
+    if d.get("dmx_score", 0) * side >= 50 and d.get("adx_expanding"):
+        tw.append(f"DMX {d['dmx_score']:+d} · ADX expanding")
+    pace = row.get("vol_pace_30m")
+    if pace is not None and pace >= 1.2:
+        tw.append(f"volume {pace:.1f}x")
+    try:
+        h = oflow.dealer_hedge(st, now)
+    except Exception:
+        h = None
+    if h and h["dir"] == ("BUY" if side > 0 else "SELL"):
+        tw.append(f"dealers {'buying' if side > 0 else 'selling'}")
+    zg, spot = (row.get("gamma") or {}).get("zero_gamma_level"), row.get("live_spot")
+    if zg and spot and spot < zg * (1 - CHOP_PCT / 100):
+        tw.append("short γ")
+    return tw
+
+
+def _headwinds(st: dict, row: dict, now: datetime, side: int) -> list[tuple[float, str]]:
+    spot, out = row["live_spot"], []
+    try:
+        if st.get("hist_h"):
+            w = walls.view(st["hist_h"], st.get("bars") or [], now.date(), spot)
+            z = w["supply" if side > 0 else "demand"]
+            if z:
+                out.append((z["price"], "supply" if side > 0 else "demand"))
+    except Exception:
+        pass
+    try:
+        fw = ((oflow.summary(st, now) or {}).get("walls") or {}).get("call" if side > 0 else "put")
+        if fw:
+            out.append((fw, "call wall" if side > 0 else "put wall"))
+    except Exception:
+        pass
+    return sorted([x for x in out if (x[0] - spot) * side > 0], key=lambda x: abs(x[0] - spot))
+
+
+def remaining_bound(st: dict, row: dict, now: datetime, side: int) -> dict:
+    """Statistical remaining half (engine: volume pace, momentum, DMX / ADX, ticker phase, IV, catalyst) widened by the
+    tailwinds now, stopped at the first wall unless TAILWINDS_TO_BREAK tailwinds push through (then the next wall)."""
+    spot = row["live_spot"]
+    stat = row["up_half"] if side > 0 else row["dn_half"]
+    tw = tailwinds(st, row, now, side)
+    zg = (row.get("gamma") or {}).get("zero_gamma_level")
+    damp = bool(zg and spot > zg * (1 + CHOP_PCT / 100))   # long gamma: dealers lean against moves
+    n = max(0, len(tw) - (1 if damp else 0))
+    half = stat * (1 + TAILWIND_EXPAND * n)
+    walls_ = _headwinds(st, row, now, side)
+    note, limit = "", None
+    if walls_:
+        if n >= TAILWINDS_TO_BREAK:
+            limit = walls_[1] if len(walls_) > 1 else None
+            note = f"breaks {walls_[0][1]} {_money(walls_[0][0])}"
+        else:
+            limit = walls_[0]
+    if limit and abs(limit[0] - spot) < half:
+        half = abs(limit[0] - spot)
+        note = (note + " · " if note else "") + f"stalls at {limit[1]} {_money(limit[0])}"
+    return {"price": round(spot + side * half, 2), "tw": tw, "n": n, "damp": damp, "note": note}
+
+
+def range_cell(st: dict, row: dict, now: datetime) -> str:
+    out = []
+    a = anchor_now(now)
+    if a["regime"] == "Same-Day Remaining Range" and row.get("up_half") is not None \
+            and (row.get("anchor") or {}).get("regime") == "Same-Day Remaining Range":
+        up, dn = remaining_bound(st, row, now, 1), remaining_bound(st, row, now, -1)
+        def why(b, arrow):
+            bits = [f"{len(b['tw'])} tailwind{'s' if len(b['tw']) != 1 else ''}"
+                    + (f" ({', '.join(b['tw'])})" if b["tw"] else "")]
+            if b["damp"]:
+                bits.append("long γ damps")
+            if b["note"]:
+                bits.append(b["note"])
+            return f"{arrow} " + " · ".join(bits)
+        iv = f" · IV {row['iv_atm'] * 100:.0f}%" if row.get("iv_atm") else ""
+        out.append(f"<div class='rem'><b>{_money(up['price'])} / {_money(dn['price'])}</b> <small>remaining to "
+                   f"{_e(a['window_label'].split('→')[-1].strip())}{iv}</small><br><small>{why(up, '▲')}<br>"
+                   f"{why(dn, '▼')}</small></div>")
+    b = band_24h(row)
+    if b:
+        out.append(f"<div class='b24'>{_money(b[0])} / {_money(b[1])} <small>24-hour band ±{b[2]:.2f}</small></div>")
+    return "".join(out) or f"{_money(row['range_high'])} / {_money(row['range_low'])}"
+
+
 def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
     head = ("Ticker", "Prior Close (last 5 days, newest first)", "Live Spot", "Session High–Low", "Session Projected High / Low (Regime)",
             "DMX State &amp; Score / ADX Status &amp; Vol", "Supply / Demand Walls (rejected 2+), Gamma Squeeze / Chop &amp; Directional Skew (since open)",
@@ -1093,11 +1197,6 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
         d, g, a = row["dmx"], row["gamma"], row["anchor"]
         status = _status(st, now)
         view, cls, _ = action_view(st, row, now)
-        band_note = (f"65% touch · +{row['up_half']:.2f} / −{row['dn_half']:.2f} (vol · momentum · DMX/ADX · {_e(sym)} phase"
-                     + (f" · IV {row['iv_atm'] * 100:.0f}%" if row.get("iv_atm") else "")
-                     + (f" · catalyst ×{row['catalyst_mult']:.2f}" if (row.get("catalyst_mult") or 1) > 1 else "") + ")"
-                     if a["regime"] == "Same-Day Remaining Range" and row.get("up_half") is not None
-                     else f"time scale {a['time_scale']:.2f} · band ±{row['half_band']:.2f}")
         action = view + (f"<br><b>{_e(status)}</b>" if status else "")
         out.append(
             f"<tr class='{cls}'>{ticker_cell(sym, st)}"
@@ -1106,7 +1205,7 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
             f"<td class='shl'><span class='nw'>{_money(row['session_high'])} –</span><br><span class='nw'>{_money(row['session_low'])}</span>"
             f"{pin_html(st, row['live_spot'], now)}</td>"
-            f"<td>{_money(row['range_high'])} / {_money(row['range_low'])}<br><small>{_e(a['regime'])} · {band_note}</small></td>"
+            f"<td class='rng'>{range_cell(st, row, now)}</td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
             f"<td class='zones'>{walls_html(st, row, now)}{gamma_map_html(st, row, now)}{hedge_html(st, row, now)}<div class='skewc'>{skew_html(st)}</div></td><td class='news'>{driver_cell(st, now)}</td>"
@@ -1235,6 +1334,7 @@ th{background:#eef1f6;font-weight:600;position:sticky;top:var(--hdr,0px);z-index
 /* frozen header (user's request): each table's header sticks while that table is on screen,
    then the next table's header takes over */
 small{color:#5b6475} .muted{color:#8a93a3}
+.rem{border-bottom:1px dashed #9aa3b2;padding-bottom:3px;margin-bottom:3px}.b24{font-size:9.5pt}
 .mhold{font-size:8.5pt;margin-top:2px}
 .pgb{display:inline-block;margin:0 0 4px 0;padding:3px 10px;border-radius:4px;font-size:10.5pt;color:#fff}
 .pgb span{font-size:8.5pt;opacity:.9;margin-left:6px}.pgb-live{background:#c62828}.pgb-paper{background:#b26a00}
@@ -1425,7 +1525,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-30d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-31a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
