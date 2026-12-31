@@ -345,8 +345,8 @@ days and take several minutes; run them in the background. Add a test to the fak
   removes one), `tailwinds`: DMX ±50 with ADX expanding, 30-min volume pace >= 1.2x (`row['vol_pace_30m']`, set in
   `step`), dealer hedge flow that way, short gamma; stopped at the nearest wall that way (`_headwinds`: supply / demand
   wall from walls.py, call / put wall from the option flow) unless `TAILWINDS_TO_BREAK` 3 tailwinds push through (then
-  capped at the next wall). A side's reason line shows only its tailwinds and "stalls at supply $x" / "breaks call wall $x" (no line when
-  there is neither; user, Dec 31 2026: "0 tailwinds · long γ damps" was filler). Not backtested.
+  capped at the next wall). The cell shows only the remaining high / low ("remaining to 3:30 PM", IV) - no reason lines (user, Dec 31
+  2026: removed as unnecessary). Not backtested.
   REVERSAL SETUP (user, Dec 30 2026: "Reversal P to C or C to P"; `reversal_now` / `reversal_html`, display only): the
   engine's own Reversal reading (first seen time kept in `st['rev_seen']`) or a lock invalidated by a reversal candle
   within `REVERSAL_SHOW_S` 5 min -> 'rev_pc' (Put → Call, teal) / 'rev_cp' (Call → Put, orange): header dot + legend

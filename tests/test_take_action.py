@@ -1121,12 +1121,12 @@ ok("projected range: 2 tailwinds stall at the first wall; 3 break it (capped at 
    and "breaks supply" in _rb3["note"] and _rdn["price"] == 99.0
    and "remaining to 3:30 PM" in _rc_in and "24-hour band ±3.40" in _rc_in and "$103.40 / $96.60" in _rc_in
    and "remaining" not in _rc_out and "24-hour band" in _rc_out and "0 tailwinds" not in _rc_in
-   and "▲ DMX +60, volume 1.5x, dealers buying" in _rc_in and "▼" not in _rc_in, (_rb2, _rb3, _rdn, _rc_in))
+   and "▲" not in _rc_in and "▼" not in _rc_in and "$101.45 / $99.00" in _rc_in, (_rb2, _rb3, _rdn, _rc_in))
 ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark buttons, choice remembered by the browser",
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31c" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31d" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
