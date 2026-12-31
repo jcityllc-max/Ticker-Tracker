@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `183/183 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `184/184 passed` and
 `38/38 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -274,6 +274,13 @@ days and take several minutes; run them in the background. Add a test to the fak
   PAPER SESSION PAGE, green "REPORT ONLY · no trading"; the browser tab title starts with the same label. A report
   failure must never stop a session. TRADING ENGINE START (user's rule): a paper / live session started before
   `ENGINE_START` 9:25 ET waits (no login, no trading) until 9:25.
+  PRE-MARKET ENGINE (user, Dec 31 2026: "Premarket engine should start before 9.30 open"; report window only,
+  DISPLAY ONLY): from REPORT_START 8:30 the report reads 5-min candles every `PREMARKET_REFRESH_S` 60 s plus today's
+  pre-market candles (`fetch_premarket`, bounds "extended") and option chains every `PREMARKET_CHAIN_S` 10 min (2 min
+  from 9:25), and `premarket_row` runs the user's engine on recent regular candles + today's pre-market candles with the
+  pre-market VWAP / high / low (`row['premarket']`, `provisional`: shown as Wait, nothing locks, tracks, alerts, logs or
+  trades). Management Action shows "🌅 PRE-MARKET read: leaning Call / Put · engine reads …", the Session High–Low
+  cell says "pre-market" (final pin kept under it). The opening rows replace it at 9:30. Paper / live untouched.
   TABLES UP AT 9:30 (user, Dec 23 2026: DMX state / Algorithmic Action came only after 9:35): (1) the report fetches
   5-min candles and option chains from `ENGINE_START` 9:25 (warm-up; chains reused at the open until `CHAIN_REFRESH_S`;
   put/call and flow still start in session); (2) 9:30-9:35, before today's first candle closes, `step` calls

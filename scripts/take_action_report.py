@@ -226,6 +226,14 @@ def management_html(st: dict, row: dict, holds: dict | None) -> str:
     Display only: the trading session makes its own decisions."""
     holds = holds or {}
     lk, sig, r = st.get("r3lock"), row.get("signal_code"), st.get("regime3") or {}
+    if row.get("premarket"):   # PRE-MARKET ENGINE (display only)
+        lean = "Call" if row["live_spot"] >= row["vwap"] else "Put"
+        seen = {"BUY_CALL": "Buy Call", "BUY_PUT": "Buy Put", "REVERSAL_CALL": "Reversal → Call",
+                "REVERSAL_PUT": "Reversal → Put", "EXIT_FAST": "Exit Fast"}.get(row.get("prov_signal"))
+        return (f"🌅 <b>PRE-MARKET read</b>: leaning {lean} ({'above' if lean == 'Call' else 'below'} pre-market VWAP)"
+                + (f" · engine reads {seen}" if seen else "")
+                + f"<br><small class='muted'>{row.get('pm_candles', 0)} pre-market candles · display only · "
+                f"triggers lock from 9:35, buys from 9:33</small>")
     if lk and lk["status"] == "REACHED":
         ins = (f"🎯 <b>TP {_money(lk['tp'])} reached</b> {lk['reached_at']:%H:%M}: held 2 min, sold by "
                f"{lk['reached_at'] + timedelta(seconds=120):%H:%M:%S}")
@@ -314,6 +322,14 @@ def mgmt_kind(st: dict, row: dict | None) -> str:
     if not row:
         return "wait"
     lk, sig, r = st.get("r3lock"), row.get("signal_code"), st.get("regime3") or {}
+    if row.get("premarket"):   # PRE-MARKET ENGINE (display only)
+        lean = "Call" if row["live_spot"] >= row["vwap"] else "Put"
+        seen = {"BUY_CALL": "Buy Call", "BUY_PUT": "Buy Put", "REVERSAL_CALL": "Reversal → Call",
+                "REVERSAL_PUT": "Reversal → Put", "EXIT_FAST": "Exit Fast"}.get(row.get("prov_signal"))
+        return (f"🌅 <b>PRE-MARKET read</b>: leaning {lean} ({'above' if lean == 'Call' else 'below'} pre-market VWAP)"
+                + (f" · engine reads {seen}" if seen else "")
+                + f"<br><small class='muted'>{row.get('pm_candles', 0)} pre-market candles · display only · "
+                f"triggers lock from 9:35, buys from 9:33</small>")
     if lk and lk["status"] == "REACHED":
         return "tp"
     if lk and lk["status"] == "ACTIVE":
@@ -971,6 +987,8 @@ def action_view(st: dict, row: dict, now: datetime) -> tuple[str, str, bool]:
         return (f"🔄 <b>Reversal Detected ({frm} → {to})</b> {last['status_at']:%H:%M}<br>⏸️ <b>Wait</b>: "
                 f"{to.lower()} direction not validated yet", "exit", True)
     lean = "Call" if spot >= row["vwap"] else "Put"
+    if row.get("premarket"):
+        return (f"⏸️ <b>Wait</b> · pre-market leaning {lean}", "wait", False)
     if row.get("provisional"):   # 9:30-9:35: first candle still forming (display only, nothing locks or trades)
         seen = {"BUY_CALL": "Buy Call", "BUY_PUT": "Buy Put", "REVERSAL_CALL": "Reversal → Call",
                 "REVERSAL_PUT": "Reversal → Put", "EXIT_FAST": "Exit Fast"}.get(row.get("prov_signal"))
@@ -1203,8 +1221,9 @@ def _section1(tickers, states, pre, now, hold_text, holds=None) -> str:
             f"<td>{_money(row['prior_close'])}{trailing_html(st)}{sma_html(st, row['live_spot'], now)}</td>"
             f"<td class='spotc'><span class='nw'>{_money(row['live_spot'])} ({_chg(row['live_spot'], row['prior_close'])})</span>"
             f"{spot_extras(st, row, row['live_spot'], now)}</td>"
-            f"<td class='shl'><span class='nw'>{_money(row['session_high'])} –</span><br><span class='nw'>{_money(row['session_low'])}</span>"
-            f"{pin_html(st, row['live_spot'], now)}</td>"
+            f"<td class='shl'>{'<small>pre-market</small><br>' if row.get('premarket') else ''}"
+            f"<span class='nw'>{_money(row['session_high'])} –</span><br><span class='nw'>{_money(row['session_low'])}</span>"
+            f"{pin_html(st, row['live_spot'], now)}{last_pin_html(st, row['live_spot'], now)}</td>"
             f"<td class='rng'>{range_cell(st, row, now)}</td>"
             f"<td>{d['dmx_score']:+d} {_e(d['dmx_tier'])}<br><small>ADX {_e(d['adx_status'])} · "
             f"Vol {_e(d['vol_level'])} / {_e(d['vol_trend'])}</small>{pcr_html(st)}</td>"
@@ -1525,7 +1544,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-31a · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-31b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

@@ -590,6 +590,48 @@ def fetch_intraday(tickers: list[str], now: datetime, forming: dict | None = Non
     return out
 
 
+PREMARKET_REFRESH_S = 60    # pre-market candles / bars re-read every minute before 9:25
+PREMARKET_CHAIN_S = 600     # option chain every 10 min before 9:25 (gamma levels for the pre-market read)
+
+
+def fetch_premarket(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
+    """Today's completed PRE-MARKET 5-min candles per ticker (extended hours, before 9:30)."""
+    raw = ex.rh.stocks.get_stock_historicals(tickers, interval="5minute", span="week", bounds="extended")
+    return {sym: [b for b in ta.completed_bars(ta.parse_bars(rows), now)
+                  if b["t"].date() == now.date() and b["t"].time() < ex.MARKET_OPEN]
+            for sym, rows in _group(raw).items()}
+
+
+def premarket_row(sym: str, st: dict, now: datetime, spot: float, bars: list[dict], pm: list[dict], daily: dict,
+                  chain: list[dict]) -> bool:
+    """PRE-MARKET ENGINE (user, Dec 31 2026: "Premarket engine should start before 9.30 open"): from 8:30 the report
+    runs the user's engine on the recent regular-session candles plus today's pre-market candles, with the pre-market
+    VWAP / high / low, for DISPLAY ONLY (report window only; `row['premarket']` + `provisional`: signal shown as Wait,
+    nothing locks, tracks, alerts, logs or trades). Replaced at 9:30 by the opening rows."""
+    pm = [b for b in pm if b.get("volume")]
+    if not pm:
+        return False
+    vwap = ta.session_vwap(pm, now.date())
+    if vwap is None:
+        return False
+    allb = [b for b in bars if b["t"].date() < now.date()] + pm
+    item = {
+        "ticker": sym, "prior_close": daily["prior_close"], "live_spot": spot,
+        "session_high": max([b["high"] for b in pm] + [spot]), "session_low": min([b["low"] for b in pm] + [spot]),
+        "vwap": vwap, "atr_5": daily["atr_5"],
+        "bars": [{k: b[k] for k in ("high", "low", "close", "volume")} for b in allb],
+        "options_chain": chain, "prior_action": None, "exhaustion_spot": None, "active_position_side": None,
+        "locked_call_trigger": None, "locked_put_trigger": None, "minutes_left": _mins_to_close(now),
+        "vol_pace_30m": None, "iv_atm": remaining_iv(st, now), "catalyst_mult": catalyst_mult(st, now)[0], "mom_30m": None,
+    }
+    row = eng.evaluate_ticker_row(item, report.anchor_now(now))
+    row.update(provisional=True, premarket=True, prov_signal=row["signal_code"], pm_candles=len(pm))
+    row["signal_code"] = "WAIT"
+    st["row"] = row
+    st["chain"] = chain
+    return True
+
+
 def fetch_hourly(tickers: list[str], now: datetime) -> dict[str, list[dict]]:
     """~3 months of hourly candles per ticker, today excluded (supply / demand walls)."""
     raw = ex.rh.stocks.get_stock_historicals(tickers, interval="hour", span="3month", bounds="regular")
@@ -2548,6 +2590,7 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                 say("-", "FLOW", "restored today's option-chain snapshots saved before the restart")
             daily, bars, bars_at, chains, chain_at, last = {}, {}, 0.0, {}, {}, 0.0
             forming: dict = {}
+            pm_bars: dict = {}
             pre: dict[str, dict] = {}
             caught: set[str] = set()
             info_at: dict = {}
@@ -2561,8 +2604,14 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     if not daily:
                         daily = fetch_daily(tickers, now)
                     spots = fetch_spots(tickers, extended=not ex.market_open(now))
-                    if now.time() >= ENGINE_START and (not bars if after else now.timestamp() - bars_at >= BAR_REFRESH_S):
+                    refresh = BAR_REFRESH_S if now.time() >= ENGINE_START else PREMARKET_REFRESH_S
+                    if not bars if after else now.timestamp() - bars_at >= refresh:
                         bars, bars_at = fetch_intraday(tickers, now, forming), now.timestamp()
+                        if now.time() < ex.MARKET_OPEN:   # PRE-MARKET ENGINE: today's pre-market candles
+                            try:
+                                pm_bars = fetch_premarket(tickers, now)
+                            except Exception as e:
+                                say("-", "DATA", f"pre-market candles unavailable: {e}")
                 except Exception as e:
                     say("-", "DATA", f"market data request failed: {e}")
                     time.sleep(poll_s)
@@ -2571,20 +2620,26 @@ def run_report(tickers: list[str] | None = None, path: str = os.path.join("logs"
                     spot = spots.get(sym)
                     d = daily.get(sym)
                     pre[sym] = {"spot": spot, "prior_close": d["prior_close"] if d else None,
-                                "note": "pre-market: engine starts after the 9:30 open" if now.time() < ex.MARKET_OPEN
+                                "note": "pre-market: waiting for today's pre-market candles" if now.time() < ex.MARKET_OPEN
                                 else "waiting for enough session bars"}
                     if spot is None or d is None or len(bars.get(sym, [])) < MIN_BARS:
                         continue
                     if now.time() < ex.MARKET_OPEN:
                         # WARM-UP from 9:25 (user, Dec 23 2026: tables must be up at 9:30): option chains are already
                         # loaded at the open (reused until CHAIN_REFRESH_S); put/call and flow start in session as before
-                        if now.timestamp() - chain_at.get(sym, 0.0) >= CHAIN_REFRESH_S:
+                        every = CHAIN_REFRESH_S if now.time() >= ENGINE_START else PREMARKET_CHAIN_S
+                        if now.timestamp() - chain_at.get(sym, 0.0) >= every:
                             chain_at[sym] = now.timestamp()
                             try:
                                 chains[sym] = fetch_chain_greeks(sym, spot)[1]
                             except Exception as e:
                                 chains.setdefault(sym, [])
                                 say(sym, "DATA", f"option chain unavailable: {e}")
+                        try:
+                            premarket_row(sym, states[sym], now, spot, bars[sym], pm_bars.get(sym, []), d,
+                                          chains.get(sym, []))
+                        except Exception as e:
+                            say(sym, "ERROR", f"pre-market evaluation failed: {e}")
                         continue
                     if sym not in caught:   # started late or after the close: rebuild today first
                         caught.add(sym)

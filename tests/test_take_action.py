@@ -692,6 +692,14 @@ def run_report_sim(mkt, start, patch=None, **kw):
 
 pages, rlines, rcalls, rpath = run_report_sim(up, at(8, 0), days=1)
 times = [t for t, _ in pages]
+_pm9 = [p for t, p in pages if t == at(9, 0)]
+_pm935 = [p for t, p in pages if t == at(9, 35)]
+ok("pre-market engine (user, Dec 31 2026): from 8:30 the engine reads today's pre-market candles (display only, no "
+   "locks / actions); replaced at the open",
+   _pm9 and "PRE-MARKET read" in _pm9[0] and "pre-market candles" in _pm9[0] and "pre-market</small>" in _pm9[0]
+   and _pm935 and "PRE-MARKET read" not in _pm935[0]
+   and not any((" LOCK" in l or " ACTION " in l) and l[:5] < "09:30" for l in rlines),
+   [l for l in rlines if l[:5] < "09:30"][:5])
 inside = [t for t in times if at(9, 30) <= t < at(16, 0)]
 gap = lambda ts: [(b - a).total_seconds() for a, b in zip(ts, ts[1:])]
 pre_t = [t for t in times if t < at(9, 30)]
@@ -1117,7 +1125,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31a" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31b" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1389,6 +1397,6 @@ ok("Time to Execute: activated time, window extended while the setup is intact (
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 183
+TOTAL = 184
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

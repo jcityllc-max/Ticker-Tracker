@@ -59,6 +59,17 @@ class Market:
                          "volume": v, "interpolated": False, "symbol": s.sym})
         return rows
 
+    def premarket_raw(s, now):
+        """Today's pre-market 5-min candles 8:00-9:25 drifting up 0.5% (only what has started by `now`)."""
+        rows, t, px = [], at(8, 0), s.base
+        while t < at(9, 30) and t <= now:
+            o, px = px, px + s.base * 0.0005
+            rows.append({"begins_at": t.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+                         "open_price": f"{o:.4f}", "close_price": f"{px:.4f}", "high_price": f"{px + 0.06:.4f}",
+                         "low_price": f"{o - 0.06:.4f}", "volume": 20_000, "interpolated": False, "symbol": s.sym})
+            t += timedelta(minutes=5)
+        return rows
+
     def hourly_raw(s, now):
         """30 prior weekdays of hourly candles swinging between base -2% and base +2%: tops near
         +2% and bottoms near -2% are rejected again and again (supply / demand walls)."""
@@ -148,6 +159,7 @@ def fake_rh(mkt: Market, clk: Clock, fills=None, buying_power="5000.00", extrins
                                       {"report": {"date": (clk.t + timedelta(days=1)).strftime("%Y-%m-%d"), "timing": "pm"}},
                                       {"report": {"date": "2027-04-21", "timing": "am"}}],
             get_stock_historicals=lambda syms, interval, span, bounds: (
+                mkt.premarket_raw(clk.t) if interval == "5minute" and bounds == "extended" else
                 mkt.intraday_raw(clk.t) if interval == "5minute" else mkt.hourly_raw(clk.t) if interval == "hour"
                 else mkt.daily_raw(clk.t))),
         options=types.SimpleNamespace(
