@@ -552,12 +552,47 @@ def pcr_html(st: dict) -> str:
     since = f"{n['ratio'] - o['ratio']:+.2f}" if o else "set at 9:35"
     out = [f"<b>Put/Call</b> {_k(n['pv'])}/{_k(n['cv'])} = <b>{n['ratio']:.2f}</b> · last check {prev} · "
            f"from open {since}"]
-    v = oflow.voi_reading(n)
-    if v:
-        tip = {"green": "bullish", "red": "bearish", "gray": "no clear lean"}[v["dot"]]
-        out.append(f"<small>Vol/OI calls {v['call']:.2f} · puts {v['put']:.2f} ({tip}) "
-                   f"<span class='vdot {v['dot']}' title='{tip}'>●</span></small>")
+    v = oflow.voi_read(st, _row_now(st, None))
+    if v:   # VOL/OI x IV (user, Dec 31 2026): who bought the heavier side decides the colour, not turnover alone
+        base = f"Vol/OI calls {v['call']:.2f} · puts {v['put']:.2f}"
+        if not v["heavy"]:
+            out.append(f"<small>{base} (even) <span class='vdot gray'>●</span></small>")
+        else:
+            side = "calls" if v["heavy"] == "call" else "puts"
+            ivt = f"{side[:-1]} IV {v['iv'] * 100:+.1f} {v['horizon']}" if v["iv"] is not None else "IV not read yet"
+            if v["who"]:
+                tip = "bullish" if v["view"] > 0 else "bearish"
+                txt = f"traders <b>{'BUYING' if v['who'] == 'bought' else 'SELLING'} {side}</b> ({tip})"
+                dot = "green" if v["view"] > 0 else "red"
+            else:
+                tip, dot = "unclear", "gray"
+                txt = "buyer / seller unclear" + (" (IV flat)" if v["iv"] is not None else "")
+            out.append(f"<small>{base} · {side} heavier · {ivt} → {txt} "
+                       f"<span class='vdot {dot}' title='{tip}'>●</span></small>")
+    agree = flow_agree_html(st, v)
+    if agree:
+        out.append(agree)
     return "<div class='pcr'>" + "<br>".join(out) + "</div>"
+
+
+def flow_agree_html(st: dict, v: dict | None) -> str:
+    """FLOW CHECK (user, Dec 31 2026: "it's about information that agree for decision making"): do the option-flow
+    readings point the same way? Directional skew (>= 2 votes), dealer hedging (IV-signed), vol/OI x IV. Display only."""
+    sc = sum(x[1] for x in skew.votes(st))
+    h = oflow.dealer_hedge(st, _row_now(st, None))
+    reads = [("skew", 1 if sc >= 2 else -1 if sc <= -2 else 0),
+             ("dealers", {"BUY": 1, "SELL": -1}.get((h or {}).get("dir"), 0)),
+             ("vol/OI+IV", (v or {}).get("view", 0))]
+    bull = [n for n, x in reads if x > 0]
+    bear = [n for n, x in reads if x < 0]
+    if not bull and not bear:
+        return ""
+    if bull and bear:
+        return (f"<small><b>Flow check: MIXED</b> · bullish {', '.join(bull)} vs bearish {', '.join(bear)} "
+                f"(weaker backing)</small>")
+    side, names = ("bullish", bull) if bull else ("bearish", bear)
+    return (f"<small><b class='{'callt' if bull else 'putt'}'>Flow check: {side} {len(names)}/3</b> "
+            f"({', '.join(names)}{' agree' if len(names) > 1 else ''})</small>")
 
 
 CHOP_PCT = 0.90   # the engine's own "Gamma Flip Zone": spot within 0.90% of the zero-gamma level
@@ -655,7 +690,12 @@ def hedge_html(st: dict, row: dict | None, now: datetime) -> str:
     h = oflow.dealer_hedge(st, now)
     if not h:
         return "<div class='hedge'><small class='muted'>Dealer hedging: waiting for two option-chain snapshots</small></div>"
-    split = f"calls sold → buy {_k(h['buy'])} · puts sold → sell {_k(h['sell'])}"
+    def part(kind, n, wh, iv):   # IV-confirmed (user, Dec 31 2026) or the old assumption (traders bought)
+        ivt = f" (IV {iv * 100:+.1f})" if iv is not None and wh else ""
+        sold = wh != "sold"   # dealers sold the contracts unless IV says traders sold them
+        return f"{kind} {'sold' if sold else 'bought'}{ivt}{'' if wh else ' (assumed)'} → {'buy' if n >= 0 else 'sell'} {_k(abs(n))}"
+    split = (part("calls", h["call"], h["who"]["call"], h["civ"]) + " · "
+             + part("puts", h["put"], h["who"]["put"], h["piv"]))
     when = f" since <b>{h['start']:%H:%M}</b>" if h["start"] else ""
     if h["dir"] == "BUY":
         head = f"<b class='callt'>⇧ Dealers est. BUYING ~{_k(h['net'])} sh</b> to hedge{when}"
@@ -666,14 +706,22 @@ def hedge_html(st: dict, row: dict | None, now: datetime) -> str:
     lines = [head, f"<small>last {h['min']:.0f} min: {split}</small>"]
     so = h.get("since_open")
     if so:
-        n = so["csh"] - so["psh"]
+        n = oflow.hedge_net(so)
         lines.append(f"<small>since the open: net {'buy' if n >= 0 else 'sell'} {_k(abs(n))} sh</small>")
     zg = ((row or {}).get("gamma") or {}).get("zero_gamma_level")
     spot = (row or {}).get("live_spot")
     if h["dir"] in ("BUY", "SELL") and zg and spot:
         up = h["dir"] == "BUY"
         lo, hi = zg * (1 - CHOP_PCT / 100), zg * (1 + CHOP_PCT / 100)
-        if spot < lo:
+        side_k = "call" if up else "put"
+        if spot < lo and h["who"][side_k] == "bought" and abs(h[side_k]) >= 0.5 * (h["buy"] + h["sell"]):
+            # user, Dec 31 2026: "useful signal when dealer is selling put into short gamma" (calls mirror it)
+            iv = h["civ"] if up else h["piv"]
+            lines.append(f"<b class='{'callt' if up else 'putt'}'>⚠ Dealers SELLING {'calls' if up else 'puts'} into short γ"
+                         f"</b> <small>({side_k} IV {iv * 100:+.1f}: traders paying up)</small><br>"
+                         f"<b>{'↑ upside squeeze can accelerate' if up else '↓ downside can accelerate'}</b> "
+                         f"<small>(below zero γ {_money(zg)}: their hedging chases the move)</small>")
+        elif spot < lo:
             lines.append(f"<b>{'↑ further upward' if up else '↓ further downward'} pressure likely</b> "
                          f"<small>(short γ below {_money(zg)}: dealer hedging chases the move)</small>")
         elif spot > hi:
@@ -1536,7 +1584,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-31d · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-31e · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>

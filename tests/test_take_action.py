@@ -195,8 +195,8 @@ ph = tar_.pcr_html(stp)
 ok("pcr: user's format puts/calls = ratio · last check · from open (opening value = first reading from 9:35)",
    stp["pcr"]["open"]["t"] == at(9, 36) and "900/1.5K = <b>0.60</b> · last check 1.20 · from open -0.60" in ph
    and "class='pcr'" in ph and "late start" not in ph and "steady" not in ph and "last 15 min" not in ph, ph)
-ok("pcr: vol/OI dot green when calls trade 1.2x their open interest vs puts (bullish)",
-   "class='vdot green'" in ph and "Vol/OI calls 1.50 · puts 1.00" in ph, ph)
+ok("pcr: calls turning over 1.2x faster than puts is NOT called bullish without IV (user, Dec 31 2026): gray, unclear",
+   "class='vdot gray'" in ph and "Vol/OI calls 1.50 · puts 1.00 · calls heavier · IV not read yet → buyer / seller unclear" in ph, ph)
 stl = tas.new_state()
 tas.update_pcr(stl, cr(500.0, 1000.0), at(13, 0)); tas.update_pcr(stl, cr(900.0, 1000.0), at(13, 5))
 pl = tar_.pcr_html(stl)
@@ -1085,6 +1085,32 @@ ok("dealer hedge flow: puts sold -> dealers SELLING shares (since when; short ga
    and "Dealers est. BUYING ~14.0K sh" in _hbuy and "upward pressure may be absorbed" in _hbuy
    and "waiting for two option-chain snapshots" in _hwait
    and _of.hedge_dir({"csh": 55.0, "psh": 45.0}) == "BALANCED", (_hsell, _hbuy))
+
+def _ivs(t, cvol, pvol, civ, piv):
+    return {"t": t, "spot": 100.0, "c": {
+        ("call", 101.0): {"vol": cvol, "oi": 1000, "mark": 1.0, "delta": 0.5, "iv": civ, "gamma": 0.02},
+        ("put", 99.0): {"vol": pvol, "oi": 1000, "mark": 1.0, "delta": -0.5, "iv": piv, "gamma": 0.02}}}
+_iv0 = _ivs(at(9, 35), 100, 100, 0.60, 0.60)
+# MU case: calls heavier on vol/OI but call IV falling -> traders SELLING calls (bearish), not bullish
+_ivA = {"flow": {"day": at(10, 0).date(), "open": _iv0, "snaps": [_iv0, _ivs(at(9, 45), 3000, 2000, 0.595, 0.61),
+                                                                 _ivs(at(10, 0), 5760, 4480, 0.592, 0.615)]},
+        "pcr": {"now": {"ratio": 4480 / 5760, "pv": 4480, "cv": 5760, "po": 1000, "co": 1000}}}
+# puts bought with put IV rising, spot below zero gamma -> dealers selling puts into short gamma
+_ivB = {"flow": {"day": at(10, 0).date(), "open": _iv0, "snaps": [_iv0, _ivs(at(9, 45), 1000, 1000, 0.60, 0.60),
+                                                                 _ivs(at(10, 0), 1200, 3000, 0.60, 0.62)]},
+        "pcr": {"now": {"ratio": 2.5, "pv": 3000, "cv": 1200, "po": 1000, "co": 1000}}}
+tar_._PAGE_NOW["now"] = at(10, 0)
+_vA, _hB = _of.voi_read(_ivA, at(10, 0)), _of.dealer_hedge(_ivB, at(10, 0))
+_pA, _pB = tar_.pcr_html(_ivA), tar_.pcr_html(_ivB)
+_hhB = tar_.hedge_html(_ivB, {"gamma": {"zero_gamma_level": 110.0}, "live_spot": 100.0}, at(10, 0))
+tar_._PAGE_NOW["now"] = None
+ok("vol/OI x IV (user, Dec 31 2026): IV change says who traded - calls heavier with call IV down = traders SELLING "
+   "calls (bearish); put IV up = dealers selling puts, into short gamma = downside can accelerate; flow check agrees",
+   _vA["heavy"] == "call" and _vA["who"] == "sold" and _vA["view"] == -1 and "traders <b>SELLING calls</b> (bearish)" in _pA
+   and "vdot red" in _pA and _hB["dir"] == "SELL" and _hB["who"]["put"] == "bought"
+   and "Dealers SELLING puts into short γ" in _hhB and "downside can accelerate" in _hhB
+   and "puts sold (IV +2.0)" in _hhB and "traders <b>BUYING puts</b> (bearish)" in _pB and "Flow check: bearish" in _pB
+   and _of.hedge_dir({"csh": 100.0, "psh": 0.0, "civ": -0.01}) == "SELL", (_vA, _pA, _hhB, _pB))
 # REVERSAL SETUP (user, Dec 30 2026): "Reversal P to C or C to P" on the page, header dots, alerts, section 4
 _rs = tas.new_state()
 _rrow = {"signal_code": "WAIT", "live_spot": 100.0, "vwap": 99.0, "dmx": {"dmx_score": 10, "adx_expanding": True}}
@@ -1126,7 +1152,7 @@ ok("screen themes (user: too bright on the extended monitor): Light / Dim / Dark
    "data-t='dim'" in _html and "data-t='dark'" in _html and "ta_theme" in _html and "html.t-dark body" in _html
    and "html.t-dim body" in _html, _html[:300])
 ok("header strip pinned (sticky) and the page keeps its scroll position through the refresh",
-   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31d" in _html and "ta_scroll" in _html
+   "class=\"hdr\" id=\"hdr\"" in _html and "position:fixed;top:0" in _html and "page v12-31e" in _html and "ta_scroll" in _html
    and "top:var(--hdr,0px)" in _html)
 _th2 = tar_.trackers_html([{"sym": "VIX", "value": 18.0, "prev": 17.5}, {"sym": "NDX", "value": 27783.0, "prev": 27500.0},
                            {"sym": "IEF", "value": 95.0, "prev": 95.5}, {"sym": "VIX", "value": None, "prev": None}])
@@ -1398,6 +1424,6 @@ ok("Time to Execute: activated time, window extended while the setup is intact (
 ok("report: values are HTML-escaped", "&lt;B&gt;" in pg and "<B>" not in pg.split("<body>")[1])
 ok("report: table headers freeze while scrolling (sticky, per table)", "position:sticky;top:var(--hdr,0px)" in pg and pg.count("<table>") >= 2)
 
-TOTAL = 184
+TOTAL = 185
 print(f"\n{TOTAL - len(FAILS)}/{TOTAL} passed")
 sys.exit(1 if FAILS else 0)

@@ -54,6 +54,7 @@ def update_flow(st: dict, rows: list[dict], spot: float, now: datetime) -> None:
 def traded(a: dict, b: dict) -> dict:
     """What traded between snapshot a (older) and b (newer), on the contracts both hold."""
     out = {"cv": 0.0, "pv": 0.0, "cprem": 0.0, "pprem": 0.0, "delta": 0.0, "csh": 0.0, "psh": 0.0, "hot": [], "min": 0.0}
+    ivw = {"call": [0.0, 0.0], "put": [0.0, 0.0]}   # volume-weighted IV change of the contracts that traded
     out["min"] = (b["t"] - a["t"]).total_seconds() / 60.0
     for k, nb in b["c"].items():
         na = a["c"].get(k)
@@ -69,8 +70,13 @@ def traded(a: dict, b: dict) -> dict:
         if nb["delta"] is not None:
             out["delta"] += dv * nb["delta"] * 100
             out["csh" if k[0] == "call" else "psh"] += dv * abs(nb["delta"]) * 100   # dealer hedge, shares
+        if nb.get("iv") is not None and na.get("iv") is not None:
+            ivw[k[0]][0] += dv * (nb["iv"] - na["iv"])
+            ivw[k[0]][1] += dv
         out["hot"].append({"type": k[0], "strike": k[1], "dv": dv, "vol": nb["vol"], "oi": nb["oi"]})
     out["hot"].sort(key=lambda h: -h["dv"])
+    out["civ"] = ivw["call"][0] / ivw["call"][1] if ivw["call"][1] else None
+    out["piv"] = ivw["put"][0] / ivw["put"][1] if ivw["put"][1] else None
     out["pcr"] = out["pv"] / out["cv"] if out["cv"] > 0 else None
     return out
 
@@ -145,10 +151,34 @@ def summary(st: dict, now: datetime) -> dict | None:
 HEDGE_SIDE = 0.20   # direction only when one side is >= 60% of the hedging (net >= 20% of the total), else balanced
 
 
+# WHO STARTED THE TRADE (user, Dec 31 2026: "If that bullish signal were to interact with the prevailing IV it would
+# be able to decipher if its the dealer buying or the trader buying ... When IV increases it signal dealer selling"):
+# heavy volume with the traded contracts' IV RISING = traders paying up (buying), dealers SELLING them; IV FALLING =
+# traders selling, dealers BUYING. IV flat = unclear (the old assumption, traders buying, is kept for the hedge).
+IV_SIDE_EDGE = 0.005   # 0.5 volatility points, volume-weighted over the contracts that traded
+
+
+def who(w: dict | None, side: str) -> str | None:
+    """'bought' (traders bought, dealers sold) / 'sold' (traders sold, dealers bought) / None (IV flat or unknown)."""
+    d = (w or {}).get("civ" if side == "call" else "piv")
+    return None if d is None else "bought" if d >= IV_SIDE_EDGE else "sold" if d <= -IV_SIDE_EDGE else None
+
+
+def hedge_parts(w: dict) -> tuple[float, float]:
+    """Signed dealer share hedging (+ buy / - sell) from calls and from puts. Dealers SHORT calls (traders bought) buy
+    shares, LONG calls (traders sold) sell; dealers SHORT puts sell shares, LONG puts buy."""
+    c, p = w.get("csh", 0.0), w.get("psh", 0.0)
+    return (-c if who(w, "call") == "sold" else c), (p if who(w, "put") == "sold" else -p)
+
+
+def hedge_net(w: dict) -> float:
+    return sum(hedge_parts(w))
+
+
 def hedge_dir(w: dict | None) -> str | None:
     if not w:
         return None
-    tot, net = w.get("csh", 0.0) + w.get("psh", 0.0), w.get("csh", 0.0) - w.get("psh", 0.0)
+    tot, net = w.get("csh", 0.0) + w.get("psh", 0.0), hedge_net(w)
     if tot <= 0:
         return None
     return "BUY" if net >= HEDGE_SIDE * tot else "SELL" if net <= -HEDGE_SIDE * tot else "BALANCED"
@@ -170,8 +200,28 @@ def dealer_hedge(st: dict, now: datetime) -> dict | None:
         if snaps[i - 1]["t"].date() != now.date() or hedge_dir(traded(snaps[i - 1], snaps[i])) != d:
             break
         start = snaps[i - 1]["t"]
-    return {"dir": d, "buy": w["csh"], "sell": w["psh"], "net": w["csh"] - w["psh"], "min": w["min"], "start": start,
-            "since_open": fs.get("since_open"), "t": fs["t"]}
+    c, p = hedge_parts(w)
+    return {"dir": d, "call": c, "put": p, "buy": max(c, 0) + max(p, 0), "sell": -min(c, 0) - min(p, 0), "net": c + p,
+            "who": {"call": who(w, "call"), "put": who(w, "put")}, "civ": w.get("civ"), "piv": w.get("piv"),
+            "min": w["min"], "start": start, "since_open": fs.get("since_open"), "t": fs["t"]}
+
+
+def voi_read(st: dict, now) -> dict | None:
+    """VOL/OI x IV (user, Dec 31 2026): which side is turning over faster (vol/OI) and, from the IV change of that side's
+    traded contracts since the opening snapshot (else the latest window), whether traders BOUGHT it (IV up) or SOLD it
+    (IV down). Calls bought / puts sold = bullish; puts bought / calls sold = bearish; IV flat = unclear."""
+    v = voi_reading((st.get("pcr") or {}).get("now"))
+    if not v:
+        return None
+    fs = summary(st, now)
+    w = fs and (fs.get("since_open") or fs.get("window"))
+    heavy = None if v["rel"] is None else "call" if v["rel"] >= VOI_EDGE else "put" if v["rel"] <= 1 / VOI_EDGE else None
+    out = dict(v, heavy=heavy, who=None, iv=None, view=0, horizon="since open" if fs and fs.get("since_open") else "last window")
+    if heavy and w:
+        out["who"], out["iv"] = who(w, heavy), w.get("civ" if heavy == "call" else "piv")
+        if out["who"]:
+            out["view"] = 1 if (heavy == "call") == (out["who"] == "bought") else -1
+    return out
 
 
 def lean(w: dict | None) -> str:

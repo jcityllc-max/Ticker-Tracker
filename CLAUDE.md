@@ -47,7 +47,7 @@ python3 scripts/robinhood_executor.py --live             # REAL orders
 python3 scripts/robinhood_executor.py                    # no flag: runs as an MCP server for an MCP client
 ```
 
-Run all three test scripts after any change; they must print `46/46 passed`, `184/184 passed` and
+Run all three test scripts after any change; they must print `46/46 passed`, `185/185 passed` and
 `38/38 passed` (update `TOTAL` when adding tests). The Take Action suites simulate whole trading
 days and take several minutes; run them in the background. Add a test to the fake-Robinhood harness for any new order path.
 
@@ -295,9 +295,9 @@ days and take several minutes; run them in the background. Add a test to the fak
   (`.pcr`), one line: `puts/calls = ratio · last check <previous reading> · from open <change>` on
   today's volume of the fetched chain (nearest expiry, strikes within `CHAIN_STRIKE_PCT`, refreshed
   every `CHAIN_REFRESH_S`). Opening value = first reading from `PCR_OPEN` 9:35 (a later start uses
-  its first reading; no late-start text). Plus a vol/OI dot (`options_flow.voi_reading`): call
-  volume / call OI vs put volume / put OI, green (bullish) at >= `VOI_EDGE` 1.2x, red (bearish) at
-  <= 1/1.2, gray otherwise. The user asked to purge late-start text, steady / turning arrows and the
+  its first reading; no late-start text). Plus a vol/OI line (`options_flow.voi_reading`): call
+  volume / call OI vs put volume / put OI, heavier side at >= `VOI_EDGE` 1.2x; its colour now comes from WHO TRADED
+  (IV x volume, below), never from turnover alone. The user asked to purge late-start text, steady / turning arrows and the
   last-15-min change. Kept after the close.
   OPTIONS FLOW (user's request, `scripts/options_flow.py`, report section 4): chain snapshots every
   `CHAIN_REFRESH_S` = 120 s (`update_flow`; rows carry vol, oi, mark, signed delta via `_num` -
@@ -314,6 +314,18 @@ days and take several minutes; run them in the background. Add a test to the fak
   hedging (`HEDGE_SIDE` 0.20 net), else balanced; "since HH:MM" = consecutive steps with the same direction; net since
   the opening snapshot; pressure line: spot below zero gamma -/+ CHOP_PCT (short gamma) -> "further up/downward pressure
   likely", above (long gamma) -> "may be absorbed", inside -> flip zone. Display only, never a signal; not backtested.
+  WHO TRADED: IV x VOLUME (user, Dec 31 2026: MU showed vol/OI "bullish" next to a bearish skew; "If that bullish
+  signal were to interact with the prevailing IV it would be able to decipher if its the dealer buying or the trader
+  buying ... When IV increases it signal dealer selling put ... useful when dealer is selling put into short gamma";
+  `options_flow.who` / `hedge_parts` / `voi_read`, display only, never a signal, not backtested): `traded` keeps the
+  volume-weighted IV change of each side's traded contracts (`civ` / `piv`). IV up >= `IV_SIDE_EDGE` 0.5 pt = traders
+  BOUGHT (dealers sold), down = traders SOLD (dealers bought), else unclear (hedge keeps the old "traders bought"
+  assumption, shown "(assumed)"). Dealer hedge: dealers short calls buy shares / long calls sell; short puts sell /
+  long puts buy. Vol/OI line: heavier side + its IV change since open -> "traders BUYING / SELLING calls|puts"
+  (calls bought / puts sold bullish green, puts bought / calls sold bearish red, IV flat gray "unclear"). Hedge block:
+  below zero γ - CHOP_PCT with dealers SELLING puts (put IV up, puts >= half the hedging) -> "⚠ Dealers SELLING puts into
+  short γ · ↓ downside can accelerate" (calls mirror: upside squeeze). FLOW CHECK line under it (`flow_agree_html`):
+  skew (>= 2 votes), dealer hedging, vol/OI x IV -> "bearish 3/3 (… agree)" or "MIXED … (weaker backing)".
   DIRECTIONAL SKEW (user's request, trimmed; `scripts/skew.py`, `skew_html`; shares ONE column with
   the Supply / Demand Walls, under a dashed divider (`.skewc`), to save space - user's request): only the
   bullish / bearish lean label and one line of changes SINCE THE OPENING SNAPSHOT: put/call change,
