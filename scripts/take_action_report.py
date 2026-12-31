@@ -1175,18 +1175,18 @@ def range_cell(st: dict, row: dict, now: datetime) -> str:
     if a["regime"] == "Same-Day Remaining Range" and row.get("up_half") is not None \
             and (row.get("anchor") or {}).get("regime") == "Same-Day Remaining Range":
         up, dn = remaining_bound(st, row, now, 1), remaining_bound(st, row, now, -1)
-        def why(b, arrow):
-            bits = [f"{len(b['tw'])} tailwind{'s' if len(b['tw']) != 1 else ''}"
-                    + (f" ({', '.join(b['tw'])})" if b["tw"] else "")]
-            if b["damp"]:
-                bits.append("long γ damps")
+        def why(b, arrow):   # only what matters (user, Dec 31 2026: no "0 tailwinds · long γ damps" filler)
+            bits = []
+            if b["tw"]:
+                bits.append(", ".join(b["tw"]) + (" (long γ damps)" if b["damp"] else ""))
             if b["note"]:
                 bits.append(b["note"])
-            return f"{arrow} " + " · ".join(bits)
+            return f"{arrow} " + " · ".join(bits) if bits else ""
         iv = f" · IV {row['iv_atm'] * 100:.0f}%" if row.get("iv_atm") else ""
+        lines = "<br>".join(x for x in (why(up, "▲"), why(dn, "▼")) if x)
         out.append(f"<div class='rem'><b>{_money(up['price'])} / {_money(dn['price'])}</b> <small>remaining to "
-                   f"{_e(a['window_label'].split('→')[-1].strip())}{iv}</small><br><small>{why(up, '▲')}<br>"
-                   f"{why(dn, '▼')}</small></div>")
+                   f"{_e(a['window_label'].split('→')[-1].strip())}{iv}</small>"
+                   + (f"<br><small>{lines}</small>" if lines else "") + "</div>")
     b = band_24h(row)
     if b:
         out.append(f"<div class='b24'>{_money(b[0])} / {_money(b[1])} <small>24-hour band ±{b[2]:.2f}</small></div>")
@@ -1544,7 +1544,7 @@ def render_html(tickers, states, now: datetime, mode: str = "report only (no tra
 <h1>Automated Take Action Report</h1>
 <div class="hdr" id="hdr">{THEME_SWITCH}{page_banner(mode, tickers)}{_guard('header dots', dots_html, tickers, states, trackers, pre)}</div>
 <div class="meta">Updated <b>{now:%a %b %d, %Y %I:%M:%S %p} ET</b> · next refresh in {_every(_refresh_in(now, refresh_s))} ·
-data: Robinhood live feed · page v12-31b · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
+data: Robinhood live feed · page v12-31c · anchor: {_e(anchor['regime'])} ({_e(anchor['window_label'])}) · mode: {_e(mode)}</div>
 <h2>1. Automated Take Action Report Summary</h2>
 {_guard('Section 1', _section1, tickers, states, pre, now, hold_text, holds)}
 <h2>2. Live 0DTE Multi-Asset Scalp Matrix</h2>
